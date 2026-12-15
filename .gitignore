@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environments and local configuration
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.local
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Research outputs
+checkpoints/*
+!checkpoints/*.json
+outputs/
+results/raw/
+logs/
+wandb/
+cache/
+*.ckpt
+*.pt
+*.pth
+*.h5
+*.hdf5
+*.npz
+
+# Paper build products
+paper/build/
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.pdf
+
+# Local and sensitive artifacts
+*.pem
+*.key
+secrets/
+private/
+scratch/
+
+# Local export artifacts (film/geometry build logs and PID files)
+artifacts/
+.build/
+*.pid
