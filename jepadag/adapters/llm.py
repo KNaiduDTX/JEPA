@@ -34,6 +34,15 @@ Cost
   keyed by the chat activity's content address, whose ``cost`` is the price of the
   recorded usage.  It is fresh exactly when the chat call was fresh (or when an attempt
   failed between the two records), so a call is billed once and a replay costs 0.
+  A chat activity answered by a counterfactual ``effect_handlers["llm.chat"]`` handler
+  (:meth:`jepadag.runner.Runner.counterfactual`) never reaches the client: its billing
+  record has ``cost`` 0 and ``"source": "effect_handler"``.  This is detected in the
+  attempt that made the call; if that attempt fails between the two records, the retry
+  cannot tell and bills the handler-served completion at the table price (it over-bills,
+  never under-bills).  Handlers are keyed by activity kind only, so one ``"llm.chat"``
+  handler answers proposer and judge calls alike: dispatch on ``request["template"]``
+  (or ``request["model"]``) inside the handler.  A handler's result is not validated
+  like a provider response; it must have the result shape described above.
   When the cost cannot be computed -- the response has no usage, a token count is not
   a non-negative int, or ``use_provider_cost`` finds no provider cost -- the billing
   activity is written with ``cost`` 0 and ``"cost_known": False`` and the node fails
@@ -1179,7 +1188,7 @@ def _last_line(text: str) -> str | None:
     return lines[-1] if lines else None
 
 
-_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")  # ASCII digits only
 
 
 def _last_number(text: str) -> Any:
@@ -1260,11 +1269,14 @@ class ScoreParser:
         return self.fn(text)
 
 
-_SCORE_LINE = re.compile(r"SCORE:[ \t]*(-?\d+(?:\.\d+)?)[ \t]*")
+_SCORE_LINE = re.compile(r"[ \t]*SCORE:[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*")  # ASCII digits only
+_NEWLINE = re.compile(r"\r\n|\r|\n")
 
 
 def _score_line(text: str) -> float | None:
-    hits = [m for m in (_SCORE_LINE.fullmatch(line.strip()) for line in text.splitlines()) if m]
+    # Lines end at CR/LF only: str.splitlines() would also break at \x0b, \x0c, \x1c-\x1e,
+    # \x85, U+2028 and U+2029, and str.strip() would drop them (and other Unicode spaces).
+    hits = [m for m in (_SCORE_LINE.fullmatch(line) for line in _NEWLINE.split(text)) if m]
     if len(hits) != 1 or text.count("SCORE:") != 1:
         return None
     return float(hits[0].group(1))
@@ -1470,8 +1482,18 @@ class _LLMExecutor:
         :class:`~jepadag.runner.TerminalError` for recorded failures and refusals.  A
         timeout under ``on_timeout="flag"`` is returned (``ok`` False) instead."""
         request = self.request_for(ctx, messages)
-        result = self._record(ctx, CHAT_KIND, request, lambda: self._complete(request),
+        client_calls: list[int] = []
+
+        def call() -> dict:
+            client_calls.append(1)
+            return self._complete(request)
+
+        fresh_before = ctx.fresh_calls
+        result = self._record(ctx, CHAT_KIND, request, call,
                               effect=self.effect, fingerprint=self.call_fingerprint)
+        # Fresh in this attempt, yet the client was not called: a counterfactual
+        # ``effect_handlers["llm.chat"]`` handler answered instead of the provider.
+        handled = ctx.fresh_calls > fresh_before and not client_calls
         if not result["ok"]:
             if result["reason"] == "timed_out" and self.on_timeout == "flag":
                 return result
@@ -1484,7 +1506,9 @@ class _LLMExecutor:
                 known, source = "provider_cost" in result, "provider"
                 cost = float(result.get("provider_cost", 0.0))
             key = activity_key(CHAT_KIND, request, self.call_fingerprint)
-            bill = {"cost": cost, "source": source, "usage": result["usage"],
+            if handled:  # nothing was sent to the provider: nothing is billed
+                known, source, cost = True, "effect_handler", 0.0
+            bill = {"cost": cost, "source": source, "usage": result.get("usage"),
                     "currency": self.prices.currency if self.prices is not None else None}
             if not known:  # the 0 is a placeholder, not a price: flagged in the ledger
                 bill["cost_known"] = False

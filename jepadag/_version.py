@@ -13,7 +13,8 @@ Format history
   * ``jepadag.log/2`` -- adds the optional payload fields ``address`` (``NODE_CREATED``,
     ``JOIN_DECLARED``, spec records), ``effect``/``numerics`` (``ACTIVITY_RECORDED``,
     ``ACTIVITY_PINNED``), the event types ``INTERVENTION_BOUND`` and ``RUN_RESUMED``, and
-    closes a run for ``ext:`` events.  Every new field is written only when set, so a
+    closes a run for ``ext:`` events (a run that declares ``/1`` still accepts and ignores
+    ``ext:`` events after it closed, as 0.1.0 did).  Every new field is written only when set, so a
     ``/2`` log that uses none of them differs from a ``/1`` log only in the declared
     format and version strings; ``/1`` logs fold and verify with unchanged hashes.
 """

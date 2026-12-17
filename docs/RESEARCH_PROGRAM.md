@@ -6,6 +6,13 @@ either cited, with their source, or computed here from stated formulas, labelled
 here)**. No result in this document comes from an experiment this program has run, except the
 substrate certification in Aim 0.
 
+**Update for jepadag 0.2.0.** The package now implements several things this plan listed as
+needed or proposed. Each aim below carries a short "Substrate status (0.2.0)" note saying what
+the code now provides for that aim and what it still does not. The notes describe software
+only. No hypothesis, prediction, sample size or falsifier has changed, and no experiment of
+Aims 1 to 5 has been run. Deferred substrate work is listed in
+[`JEPADAG_BACKLOG.md`](JEPADAG_BACKLOG.md).
+
 ## Thesis
 
 When an amortized proposer (**System 1**: an LLM, or a learned JEPA actor such as INTACT's
@@ -108,12 +115,13 @@ This is the main statistical dividend of replay-exactness.
 
 ## Aim 0: Substrate and certification
 
-**Status: done for v0.1.0; real-checkpoint and real-store certification remain.**
+**Status: done for v0.1.0 and extended in v0.2.0; real-checkpoint and real-store certification
+remain.**
 
 **Hypothesis H0.** Replay-exactness and exact attribution survive model calls if each verifier
 is recorded per lineage with a determinism fingerprint, and the merge is pure.
 
-**Done (certified by `jepadag/tests`, 477 passed):**
+**Done (certified by `jepadag/tests`, 1390 passed):**
 - J0–J8 invariants: hash chain, strict serialization, SSA, fail-closed dispatch, content-addressed
   activities, strict replay, selector identity, validity filter, fingerprints and keyed RNG.
 - The paper's planted Shapley vectors, exactly.
@@ -125,6 +133,25 @@ is recorded per lineage with a determinism fingerprint, and the merge is pure.
   `get_cost` to ≤ 1e-5 relative; legacy is off by ≥ 1e-3 on the test model) and I8 (bit-exact
   tensor codec).
 
+**Added in v0.2.0 (same test suite):**
+- Logical node addresses, declared activity effects and numerics profiles, write-through
+  activity logging, a log-format check with a stored format-1 golden log.
+- Interventions targeted by address, key or kind, with logged application records that fail
+  closed when a target binds nothing; counterfactuals that refuse to re-execute `stateful`,
+  `actuating` or `irreproducible` activities; do(params); per-target seeds.
+- Threshold and first-accept selectors with abstention, anchor policies, closed-form Shapley
+  for rank-type merges at any pool size, permutation-sampling estimates with intervals,
+  grouping (Owen, Banzhaf, interaction index), an S2 failure taxonomy.
+- A lineage-correct verifier ledger, a separability gate on stored-φ games, removal policies
+  (`required`, `fixed`), budget prefixes.
+- Re-execution games with common random numbers and stored manifests, run resume, flip rates
+  with Clopper-Pearson intervals.
+- An LLM adapter (HTTP clients and recorded proposer/judge executors, tested against scripted
+  clients only).
+- INTACT adapter hardening: declared observation sources, model handles with identity computed
+  once, models as dataflow, pure noise-sample nodes, prefix energies, an opt-in identity
+  fingerprint.
+
 **Remaining (proposed):**
 1. **Probe real checkpoints.** Run `jepadag.determinism.probe(fn, n ≥ 2)` on released INTACT
    checkpoints on the target hardware: math SDPA, fixed batch shape, deterministic algorithms
@@ -132,6 +159,9 @@ is recorded per lineage with a determinism fingerprint, and the merge is pure.
 2. **Audit real stores.** Run `audit-dyndag` on the authors' DYNDAG stores (needs the stores).
 3. **Write the INTACT-side Guarded A tests.** I4 (planted costs; never worse than the
    reference) and I5 (RNG isolation) cover the CEM loop, which jepadag does not port.
+4. **Substrate items still open after 0.2.0** (see the backlog): parallel execution, a blob
+   store for large payloads, an environment fork/restore protocol, a CEM-family builder and
+   solver executor, a latent-step executor, and comparison of numerics profiles across runs.
 
 **Sample sizes.** Certification is per (checkpoint, hardware, software) fingerprint.
 `probe` with n ≥ 2 executions per verifier input, over the Aim 1 evaluation inputs of one
@@ -206,6 +236,15 @@ System 1's mis-paired imagination? Is the shared-encoder harm real at the episod
 - paired tests and override rates;
 - the INTACT upstream package (see "Open-source plan").
 
+**Substrate status (0.2.0).** Now available: `ModelHandle` (the identity of a released
+checkpoint is hashed once per run instead of once per call); `GuardedSelect(anchor_by="content")`,
+which accepts the several flagged copies of the reference that Guarded A's rounds produce;
+closed-form exact Shapley for a recorded pool of Guarded A's size (385 candidates, tested on
+planted energies); `IntactPlanNoiseExecutor` for the keyed-noise variant at one actor call per
+pool; `classify_s2_failure` for a per-solve failure label. Still missing: the CEM loop itself
+(rounds, elites, the released solver as an activity), so "the Guarded CEM loop runs as
+released" still needs the harness described above; and the checkpoints.
+
 ---
 
 ## Aim 2: An embodied LLM-S1 / JEPA-S2 hybrid
@@ -272,6 +311,18 @@ GOAL{env, episode, start}
 - the closed-vocabulary builder;
 - the attribution tables.
 
+**Substrate status (0.2.0).** Now available: `jepadag.adapters.llm` for the ORCH node (the
+call is declared `irreproducible`, so counterfactuals replay it and refuse to re-fire it);
+`InfoSources`, so CTRL_i and VER_i read the current observation from the environment node and
+the subgoal from the orchestrator node by declaration (design constraint 4), and fail closed
+when the wiring is ambiguous; `CounterfactualGame` with grouped players for the three-bloc
+game; declared effects, so an environment step marked `actuating` is never re-executed by a
+counterfactual, and `effect_handlers`, the hook through which a restore function can be
+supplied per call. Still missing: the simulator-restore adapter itself (jepadag has no
+environment protocol or fork-fidelity check, design constraint 5 stands), the `EpisodeGoal`
+predicate and the closed-vocabulary builder. Without restore, only v_ans is exact, as stated
+above.
+
 ---
 
 ## Aim 3: Math and agentic track
@@ -335,6 +386,14 @@ of non-dilution disagreeing runs, under b0, b1 and b3. Count rescues vs new brea
 - the value-model verifier;
 - the policy-swap ledger.
 
+**Substrate status (0.2.0).** Now available: `ThresholdAccept` / `FirstAccept` and
+`EnergyAnchored` policies that are logged, rebuilt and attributed from the log;
+`LLMJudgeExecutor` for a scored judge as a recorded activity; the lineage-correct
+`verifier_ledger`, which keeps a branch in the verifier-absent world when its S2 call failed;
+`classify_s2_failure`. Still missing: the value-model verifier (it has to be trained), the
+authors' stores for 3a, and statistics across problems (paired tests, multiple-comparison
+correction), which this plan computes outside jepadag.
+
 ---
 
 ## Aim 4: The suitability law under verifier selection
@@ -372,6 +431,13 @@ p = 0.4):
 
 **Deliverables.** Suitability curves and a stated, tested revision of the law.
 
+**Substrate status (0.2.0).** Now available for the sweeps: closed-form exact attribution for
+argmin and threshold merges at any K, `budget_curve` and `PhiView.prefix` (the exact value of
+the merge over the first n recorded branches of one run, with the stated condition under which
+that equals a fresh K = n run), abstaining selectors with a declared utility. Still missing: an
+experiment layer that ties arms, problems and seeds into one verified record; sweeps are
+separate runs.
+
 ---
 
 ## Aim 5: Variance localization in S1/S2 graphs (a Thesis B extension)
@@ -400,13 +466,20 @@ be treated as a recorded stochastic activity, not as pure.
 
 **Deliverables.** Per-node variance profiles with certified regimes.
 
+**Substrate status (0.2.0).** Now available: `node_variance`, which returns the flip rate with
+a Clopper-Pearson interval, the count of resamples in which the node's own output changed and
+the nodes that executed fresh; `resample_seeds` for reseeding one node while its descendants
+keep their source draws; keyed sampling modes on the generic executors; address-keyed noise
+(`IntactPlanNoiseExecutor`) for the keyed Guarded-A-style pool of H5c. Still missing: the
+keyed CEM loop, and any variance decomposition beyond flip rates (none is computed).
+
 ---
 
 ## Milestones (in dependency order)
 
 | Milestone | Content | Depends on |
 |---|---|---|
-| **M1** | Substrate certified: jepadag 0.1.0 and its tests (done); real-checkpoint determinism probe; audit of the authors' DYNDAG stores (Aim 0). | — |
+| **M1** | Substrate certified: jepadag 0.1.0 and 0.2.0 and their tests (done); real-checkpoint determinism probe; audit of the authors' DYNDAG stores (Aim 0). | — |
 | **M2** | INTACT on real checkpoints: aligned imagination run on the released E1/E5 checkpoints; per-episode outcome capture; INTACT-side I4/I5 tests. | M1 |
 | **M3** | Aim 1 results: paired McNemar, override rates, verifier ledgers; H1a–c decided. | M2 |
 | **M4** | Aim 3: tie audit (3a), policy swaps (3b), dilution re-scoring (3c), the value-model verifier. Can run in parallel with M2–M3. | M1 |
@@ -433,9 +506,12 @@ be treated as a recorded stochastic activity, not as pure.
 - The core stays standard-library only; adapters stay optional and explicit:
   - `adapters.intact` (torch, lazy);
   - `adapters.dyndag` (read-only, never imports DYNDAG);
-  - future adapters for simulator restore and LLM providers.
-- The log format (`LOG_FORMAT = "jepadag.log/1"`) and the selector semantics (`selectors.VERSION`)
-  are versioned. A semantic change bumps the version, so old logs refuse to resolve to new code.
+  - `adapters.llm` (HTTP clients over the standard library; added in 0.2.0);
+  - a future adapter for simulator restore.
+- The log format (`LOG_FORMAT = "jepadag.log/2"`; format 1 logs still fold and verify) and the
+  selector semantics (`selectors.VERSION`) are versioned. The fold refuses a declared format it
+  does not know. A change of selector semantics bumps the version, so old logs refuse to
+  resolve to new code.
 
 **Benchmark protocol (proposed).** A reported result is a jepadag log that passes `verify_run`,
 together with:

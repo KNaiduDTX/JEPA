@@ -31,6 +31,7 @@ from jepadag.adapters.intact import (  # noqa: E402
     tiny_intact,
 )
 from jepadag.activities import activity_key  # noqa: E402
+from jepadag.canonical import SerializationError  # noqa: E402
 from jepadag.graph import NodeSpec, NodeState  # noqa: E402
 from jepadag.log import EventType, MemoryLog  # noqa: E402
 from jepadag.runner import (  # noqa: E402
@@ -527,6 +528,27 @@ def test_a_sixteen_sample_pool_costs_one_actor_call():
     assert proposer.model_calls == 1
 
 
+def test_a_128_sample_pool_records_one_direct_plan_activity():
+    """The scoping gap's own acceptance size (G1-15)."""
+    model = tiny_intact(7)
+    info = tiny_info(87, batch=1)
+    proposer = IntactProposerExecutor(model, horizon=4)
+    runner = Runner(MemoryLog(), {"direct": proposer, "noise": IntactPlanNoiseExecutor(noise_std=0.3)},
+                    run_seed=5)
+    n = 128
+    specs = [NodeSpec("direct", "direct", params={"info": info, "anchor": True})]
+    specs += [NodeSpec(f"s{i:03d}", "noise", inputs=("direct",), params={"noise_material": i})
+              for i in range(n)]
+    result = runner.run(specs)
+    assert result.status == "completed"
+    recorded = _events(runner.log, result.run_id, EventType.ACTIVITY_RECORDED)
+    assert [e.payload["kind"] for e in recorded] == ["intact.direct_plan"]
+    assert len({result.output(f"s{i:03d}.g1")["plan_sha256"] for i in range(n)}) == n
+    cf = runner.counterfactual(result.run_id, resample_seeds={"s064.g1": 7}, pinned_mode="copy")
+    assert proposer.model_calls == 1 and cf.calls.total_fresh == 0
+    assert cf.output("s064.g1")["plan_sha256"] != result.output("s064.g1")["plan_sha256"]
+
+
 def test_noise_samples_feed_verifiers_and_address_keyed_noise_survives_a_rename():
     _, _, proposer, verifier, runner, specs = _noise_pool(with_verifiers=True, addresses=True)
     result = runner.run(specs)
@@ -552,7 +574,7 @@ def test_noise_samples_feed_verifiers_and_address_keyed_noise_survives_a_rename(
         (("direct",), {"noise_std": -1}, "bad_params"),
         (("direct",), {"noise_std": True}, "bad_params"),
         (("ints",), {}, "bad_plan"),
-        (("direct",), {"noise_std": float("inf")}, "bad_params"),
+        (("direct",), {"noise_std": "0.1"}, "bad_params"),
     ],
 )
 def test_noise_executor_contract(inputs, params, reason):
@@ -570,8 +592,13 @@ def test_noise_executor_contract(inputs, params, reason):
 
 def test_noise_executor_needs_a_std_and_zero_std_copies_the_base():
     plan = torch.ones(1, 2, 4)
-    with pytest.raises(ValueError):
-        IntactPlanNoiseExecutor(noise_std=-0.1)
+    for bad in (-0.1, float("inf"), float("nan"), True, "0.1"):
+        with pytest.raises(ValueError):
+            IntactPlanNoiseExecutor(noise_std=bad)
+    # A non-finite std cannot even be planned: params are canonical JSON.
+    with pytest.raises(SerializationError):
+        Runner(MemoryLog(), {"noise": IntactPlanNoiseExecutor()}).run(
+            [NodeSpec("s", "noise", params={"noise_std": float("inf")})])
     runner = Runner(MemoryLog(), {"emit": _emit, "noise": IntactPlanNoiseExecutor()}, max_retries=0)
     result = runner.run([
         NodeSpec("direct", "emit", params={"plan": plan}),
@@ -711,7 +738,9 @@ def test_guarded_select_default_identity_is_unchanged():
     assert GuardedSelect(anchor_by="flag", on_missing_anchor="first").identity == HEAD_GUARDED_IDENTITY
     assert GuardedSelect(anchor_by="content").identity != HEAD_GUARDED_IDENTITY
     assert GuardedSelect(on_missing_anchor="fail").identity != HEAD_GUARDED_IDENTITY
-    rebuilt = selector_from_spec(GuardedSelect(anchor_by="content", on_missing_anchor="fail").describe())
+    spec = GuardedSelect(anchor_by="content", on_missing_anchor="fail").describe()
+    rebuilt = selector_from_spec(spec["name"], spec["params"], identity=spec["identity"],
+                                 version=spec["version"])
     assert isinstance(rebuilt, GuardedSelect) and rebuilt.anchor_by == "content"
     assert rebuilt.on_missing_anchor == "fail"
     with pytest.raises(ValueError):

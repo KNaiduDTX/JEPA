@@ -32,6 +32,19 @@ from the paper's runs.
 | Q4 | How many of the 41 dilutions are ties? | **Not determinable from public material.** Both dilutions the paper shows are ties. MODEL ESTIMATE: ≈ 26.6 of 41 (18.5 of 30 on MATH), but 15.0 of the 26.6 come from a boundary fit. The exact count needs one audit of the authors' logs. |
 | Q5 | What recipe gives SADL's 28.2% at one epoch, against INTACT's 95.61%? | **Not the same recipe.** 28.2% is SADL's joint four-task, shared-core INTACT cell with SIGReg alone. 95.61% is INTACT's task-specific E1 with its own architecture. |
 
+**Status after jepadag 0.2.0.** No verdict above has changed, and none of the five closing
+experiments has been run: each still needs the released checkpoints, the authors' stores or
+training runs that are not available here. What changed is the tooling. The table says, per
+question, what 0.2.0 adds toward the closing experiment and what remains open.
+
+| # | Added in 0.2.0 toward the closing experiment | Still open |
+|---|---|---|
+| Q1 | `ModelHandle` (checkpoint identity hashed once per run, not per call); `IntactPlanNoiseExecutor` and `GuardedSelect(anchor_by="content")` for recording a Guarded-A-style pool around either anchor; `prefix_energies`; closed-form attribution for 385-candidate pools. | The experiment itself (checkpoints unreachable). Residuals 1 to 3 unchanged. The CEM loop is not ported. |
+| Q2 | `InfoSources` records which input supplied the action history and fails closed when two inputs carry an observation. | Unchanged. The evaluation adapter's hash is still not captured automatically. |
+| Q3 | `verifier_ledger` separates `excluded_by_s1` from `excluded_by_s2` and keeps a proposal whose verifier failed in the verifier-absent world. | Unchanged. The authors' predicate is unknown until their store is read. |
+| Q4 | Nothing. | Unchanged. Needs the authors' logs. |
+| Q5 | A node can emit a `model_ref` that downstream executors must use (`model_input`) or fail on (`model_input_ignored`), which is the wiring a recorded 2 × 2 would need. | Unchanged. Nothing was trained; jepadag has no training-run node type. |
+
 ---
 
 <a id="q1"></a>
@@ -164,6 +177,10 @@ observation seed 103, horizon 5. Aligned agrees with `get_cost` to ≤ 1e-5 rela
 - `IntactProposerExecutor(pairing=...)` puts the semantics in the recorded activity request, so a
   run's log states which imagination produced every plan.
 - The I3 tests and `experiments.pairing_gap`.
+- *0.2.0:* `prefix_energies` gives the verifier energy after every plan prefix from one
+  rollout (bitwise equal to separate scorings on the tiny CPU test models; not measured
+  elsewhere). `ModelHandle` removes the per-call weight hash, which matters for the 900-episode
+  runs below. Neither changes the evidence above.
 
 ### Residual uncertainty
 
@@ -254,6 +271,9 @@ fix alone.
 - **Limit:** the hash of an *evaluation adapter* is not captured automatically.
   `model_config_digest` covers the model's own modules, not the harness. A harness should add it
   via `fingerprint(**extra)` / `intact_fingerprint(..., **extra)` for its own activities.
+- *0.2.0:* with `sources=InfoSources(...)` the executor's output names the input node that
+  supplied each of `pixels`, `goal` and `action`, and a node with two inputs carrying an
+  observation fails instead of silently using the first. The limit above still holds.
 
 ### Residual uncertainty
 
@@ -315,6 +335,10 @@ The filter is explicit, logged and attributable (J7):
 - **Tested.** The selftest and `test_hybrid_phi.py` reproduce paper Fig. 1 exactly: math2
   `[A, G, X]` with two timed-out branches merges to `A`, with Shapley [−1/2, 1/2, 0] and
   `n_valid = 3`, `n_excluded = 2`, reasons `timed_out`.
+- *0.2.0:* in an S1/S2 graph the ledger distinguishes a branch excluded because its proposer
+  failed (`excluded_by_s1`) from one excluded because its verifier failed (`excluded_by_s2`);
+  the second kind stays in the verifier-absent world. This does not bear on what the authors'
+  predicate was.
 
 ### Residual uncertainty
 
@@ -601,6 +625,9 @@ Nothing that settles this question; it concerns training recipes, not execution 
 jepadag's fingerprints would make the difference explicit in any recorded evaluation:
 `model_config_digest` distinguishes a shared 2-layer core from a 6-block predictor even when
 the weights are swapped, and `checkpoint_fingerprint` pins the weights.
+*0.2.0:* a node can hand a model to downstream executors as a `model_ref`
+(`jepadag.adapters.intact.ModelStore`), and an executor that would ignore it fails. Training
+itself is still outside jepadag: there is no training-run node, and weights are not logged.
 
 ### Residual uncertainty
 

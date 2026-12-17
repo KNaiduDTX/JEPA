@@ -564,7 +564,9 @@ def selection_closed_form(selector: Selector, candidates: Iterable[Candidate],
 
     ``None`` is returned for everything else -- ``margin > 0``, ``anchor_by="content"``,
     ``tie_break="highest_order"`` with the first-candidate fallback, ``fallback="anchor"``,
-    voting selectors, and any subclass that overrides the policy -- never an approximate
+    voting selectors, and any subclass that overrides the policy (``select``,
+    ``select_or_abstain``, ``_decide``, ``_energy``, or the anchor/threshold helpers of the
+    supported selectors) -- never an approximate
     value.  The candidates are validated exactly as the selector would validate the full
     pool (malformed candidates raise).  ``values`` must give an exact number for every
     candidate id.  The result satisfies efficiency exactly: it sums to ``v(N)``.
@@ -577,6 +579,8 @@ def selection_closed_form(selector: Selector, candidates: Iterable[Candidate],
     kind = type(selector)
     if kind.select_or_abstain is not Selector.select_or_abstain or kind.select is not Selector.select:
         return None
+    if kind._energy is not Selector._energy:
+        return None  # the ranking below reads the energy field directly
     decide = kind._decide
     supported = (ArgminEnergy._decide, ThresholdAccept._decide, FirstAccept._decide,
                  EnergyAnchored._decide)

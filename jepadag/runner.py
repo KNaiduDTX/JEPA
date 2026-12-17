@@ -94,6 +94,7 @@ Write-through
 
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, Union
@@ -494,7 +495,7 @@ def _same_tree(a: Any, b: Any) -> bool:
     return dumps_tree(a) == dumps_tree(b)
 
 
-_INTERVENTION_STATUSES = ("applied", "missed", "not_created", "overridden", "pinned")
+_INTERVENTION_STATUSES = ("applied", "missed", "not_created", "overridden", "pinned", "not_inheritable")
 
 
 def _intervention_problems(graph: Graph) -> list[str]:
@@ -519,6 +520,9 @@ def _intervention_problems(graph: Graph) -> list[str]:
             problems.append(f"intervention records mismatch: binding to unknown target #{index}")
         elif ops[index] != {targets[index].get("op")}:
             problems.append(f"intervention records mismatch: binding op differs for target #{index}")
+        else:
+            problems.extend(_content_problems(graph, index, targets[index], bound[index]))
+    problems.extend(_seed_problems(graph, spec, targets, bound))
     if graph.completion is None:
         return problems
     declared = graph.completion.get("interventions")
@@ -543,6 +547,65 @@ def _intervention_problems(graph: Graph) -> list[str]:
                 f"intervention records mismatch: record #{index} ({entry.get('op')}) differs from "
                 "its target or from the folded INTERVENTION_BOUND events"
             )
+    return problems
+
+
+def _content_problems(graph: Graph, index: int, entry: Mapping[str, Any], ids: Sequence[str]) -> list[str]:
+    """Compare what target ``#index`` declares with what the nodes bound to it received."""
+    problems: list[str] = []
+    op = entry.get("op")
+    for nid in ids:
+        rec = graph.nodes[nid]
+        if op == "replace_outputs":
+            # A bound node that is not settled yet (aborted run) has nothing to compare.
+            if rec.state == NodeState.COMPLETED and not (
+                rec.origin == "replaced"
+                and _same_tree([rec.output], [entry.get("output")])
+                and _same_tree(rec.added_specs, entry.get("added", []))
+            ):
+                problems.append(
+                    f"intervention content mismatch: {nid} did not complete with the output and "
+                    f"added nodes target #{index} (replace_outputs) declares"
+                )
+        elif op == "replace_params":
+            if not _same_tree([rec.params], [entry.get("params")]):
+                problems.append(
+                    f"intervention content mismatch: {nid} was not created with the params "
+                    f"target #{index} (replace_params) declares"
+                )
+        elif op == "remove":
+            if rec.state != NodeState.REMOVED:
+                problems.append(f"intervention content mismatch: {nid} is bound to remove target #{index} but is {rec.state}")
+        elif op == "resample" and "seed" in entry:
+            if rec.has_seed and rec.origin != "pinned_replay" and not _same_tree([rec.seed], [entry.get("seed")]):
+                problems.append(
+                    f"intervention content mismatch: {nid} ran under a seed other than the one "
+                    f"target #{index} (resample) declares"
+                )
+    return problems
+
+
+def _seed_problems(
+    graph: Graph, spec: Mapping[str, Any], targets: Sequence[Any], bound: Mapping[int, Sequence[str]]
+) -> list[str]:
+    """Check the declared ``run_seed`` and ``pinned_mode`` of a counterfactual against the
+    node records: a node executed fresh (not replayed from pins) and not bound to a seeded
+    resample ran under the declared run seed; ``pinned_mode="copy"`` replays nothing."""
+    info = graph.run_info if isinstance(graph.run_info, dict) else {}
+    seeded = {
+        nid
+        for index, ids in bound.items()
+        if index < len(targets) and isinstance(targets[index], dict)
+        and targets[index].get("op") == "resample" and "seed" in targets[index]
+        for nid in ids
+    }
+    problems: list[str] = []
+    for nid, rec in graph.nodes.items():
+        replayed = rec.pinned_executions > 0
+        if spec.get("pinned_mode") == "copy" and replayed:
+            problems.append(f"declared pinned_mode 'copy', but {nid} was replayed from pins")
+        if rec.has_seed and not replayed and nid not in seeded and not _same_tree([rec.seed], [info.get("run_seed")]):
+            problems.append(f"{nid} ran under a seed other than the declared run_seed")
     return problems
 
 
@@ -598,7 +661,15 @@ def verify_run(
     run's ``RUN_COMPLETED`` event.  For a counterfactual that logged ``targets`` it also
     recomputes each application record's ``bound_ids`` from the folded
     ``INTERVENTION_BOUND`` events and compares the declared records with them and with the
-    spec.  With ``sources=True`` the source run of a counterfactual must exist in ``log``,
+    spec, and compares the content each target declares with what its bound nodes show: a
+    replaced output and its added nodes, replaced params, a removal, a resample seed;
+    the declared ``run_seed`` with the seed logged by each freshly executed node (other
+    than seeded resamples), and ``pinned_mode="copy"`` with the absence of pinned replays.
+    The ``run_seed`` of a run that is not a counterfactual (or logged no targets) is not
+    compared with its nodes' seeds.  Not verified from the log
+    alone: that a replacement executor or effect handler is the callable its logged name
+    says, that ``pinned_mode="replay"`` replayed every node it could have, and (without
+    ``sources``) anything about the source run.  With ``sources=True`` the source run of a counterfactual must exist in ``log``,
     verify (recursively, with ``sources=True``) and have a chain digest equal to the
     ``source_digest`` the counterfactual logged; otherwise the report lists a
     ``source digest mismatch`` (or the source's own problem).  Without ``sources`` the link
@@ -683,7 +754,9 @@ def load_run(
 
     With ``verify`` the hash chain is checked first and, unless ``require_closed`` is
     False, the run must end with its closing event (``RUN_COMPLETED`` or
-    ``RUN_ABORTED``), so a run whose tail was deleted is refused; ``expected_digest``
+    ``RUN_ABORTED``), so a run whose tail was deleted is refused (a ``jepadag.log/1`` run
+    may carry ``ext:`` events after its closing event: it counts as closed, and deleting
+    such trailing annotations is not detected without ``expected_digest``); ``expected_digest``
     (checked whenever given) pins the exact final hash.  Failures raise
     :class:`~jepadag.log.ChainError`.  Raises ``KeyError`` for an unknown run.
     """
@@ -692,17 +765,29 @@ def load_run(
         raise KeyError(f"unknown run {run_id!r}")
     if verify or expected_digest is not None:
         verify_events(events, run_id, expected_digest=expected_digest)
+    graph: Graph | None = None
     if verify and require_closed and events[-1].type not in (EventType.RUN_COMPLETED, EventType.RUN_ABORTED):
-        raise ChainError(
-            f"run {run_id!r} has no closing RUN_COMPLETED/RUN_ABORTED event (truncated tail, "
-            "or still running); pass require_closed=False to fold an open run"
-        )
-    return Graph.replay(events)
+        # Only a ``jepadag.log/1`` run can fold as closed with trailing (ext:) events.
+        if events[-1].type.startswith(EventType.EXT_PREFIX):
+            graph = Graph.replay(events)
+        if graph is None or (graph.completion is None and graph.aborted is None):
+            raise ChainError(
+                f"run {run_id!r} has no closing RUN_COMPLETED/RUN_ABORTED event (truncated tail, "
+                "or still running); pass require_closed=False to fold an open run"
+            )
+    return graph if graph is not None else Graph.replay(events)
 
 
 _OPS = ("remove", "replace_outputs", "replace_params", "replace_executors", "resample")
 _OP_RANK = {op: i for i, op in enumerate(_OPS)}
 _INHERITABLE = ("remove", "replace_outputs", "replace_params")
+#: Ops that say how a node is executed; an inherited do(params) composes with them.
+_EXECUTION_OPS = ("replace_executors", "resample")
+#: Explicit ops that supersede an executor / a per-node seed carried by the source world.
+_SUPERSEDES = {
+    "replace_executors": ("remove", "replace_outputs", "replace_executors", "resample"),
+    "resample": ("remove", "replace_outputs", "resample"),
+}
 
 
 @dataclass
@@ -724,6 +809,8 @@ class _Intervention:
     seed: Any = None
     index: int = -1
     bound: list[str] = field(default_factory=list)
+    #: An inherited replacement executor / seed: recorded, never bound (see ``choose``).
+    world_only: bool = False
 
     def entry(self) -> dict:
         """The record logged in the spec's ``targets`` list."""
@@ -816,6 +903,7 @@ class _CounterfactualPlan:
         inherited = [
             iv for iv in self.interventions
             if iv.inherited
+            and not iv.world_only
             and iv.target.matches(node_id, key, kind, address)
             and iv.eligible(self.source, node_id)
         ]
@@ -868,6 +956,12 @@ class _Session:
         self.last_hash = GENESIS_HASH
         self.fresh: set[str] = set()
         self.bindings: dict[str, _Intervention] = {}
+        # Inherited do(params) composed with an explicit execution-level binding.
+        self.param_bindings: dict[str, _Intervention] = {}
+        # Per node completed by a replaced output: the replace_outputs interventions on its
+        # chain of creators that were all completed the same way (expansion-loop guard).
+        self.replace_chain: dict[str, frozenset[int]] = {}
+        self._lock = threading.RLock()
 
     @classmethod
     def attach(
@@ -884,7 +978,13 @@ class _Session:
 
     def emit(self, type: str, node_id: str | None, payload: dict) -> Event:
         """Log one event, check the log's answer against an independent hash computation,
-        and fold the runner-side copy into the live graph."""
+        and fold the runner-side copy into the live graph.  Serialized by a per-session
+        lock (append, check and fold are one step), so activity events written through
+        from several threads of an executor cannot interleave."""
+        with self._lock:
+            return self._emit(type, node_id, payload)
+
+    def _emit(self, type: str, node_id: str | None, payload: dict) -> Event:
         text = dumps_tree(payload)
         stored = self.log.append(self.run_id, type, node_id, payload)
         tree = canonical_loads(text)
@@ -1041,7 +1141,11 @@ class Runner:
         ``resample`` -- the node is re-executed by its registered executor with fresh
         activities; ``resample_seeds`` -- like ``resample``, but the bound node runs under
         the given seed (logged in its ``NODE_STARTED``) while every other fresh node uses
-        ``run_seed``.
+        ``run_seed`` (a seed of ``None`` is a seed like any other and is logged).  A
+        ``replace_outputs`` target by address, key or kind whose replacement adds a node
+        that the same target matches is refused (``ValueError``): it would expand without
+        end.  The same loop through several targets is stopped at run time with
+        :class:`CounterfactualViolation`.
 
         ``run_seed`` defaults to the source seed (cone nodes use it; pinned nodes always
         replay under the source seed).  ``pinned_mode`` is ``"replay"`` (re-run
@@ -1101,7 +1205,22 @@ class Runner:
         targets a counterfactual source logged are inherited as targets: they bind a fresh
         node the source did not have, or one on which the source shows the intervention.
         Removals and replaced outputs visible only in the source's node states are
-        inherited by id, as before.  Replacement executors and seeds are not inherited.
+        inherited by id, as before.  An explicit target that binds a node overrides the
+        inherited ones on it, with one exception: an inherited do(params) composes with an
+        explicit ``resample``/``resample_seeds``/``replace_executors`` on the same node
+        (the node is created with the inherited params and both targets are recorded as
+        applied); only an explicit ``replace_params``, ``remove`` or ``replace_outputs``
+        overrides it.  Replacement executors and per-node seeds are not inherited (the
+        callable is not in the log).  They are carried as records only: when a node the
+        source ran with a replacement executor (or under a ``resample_seeds`` seed) is
+        re-executed here without it, the record's status is ``"not_inheritable"`` and,
+        under ``on_unapplied="raise"``, :class:`UnappliedIntervention` is raised when the
+        run closes (``RUN_ABORTED``; the nodes have run by then).  Supply the executor or
+        seed again, or pass ``on_unapplied="record"`` to accept the registered executor
+        and the run seed.  The record is ``"overridden"`` when an explicit target
+        supersedes it (``remove``, ``replace_outputs``, ``resample``, and for an executor
+        also ``replace_executors``), ``"pinned"`` when its nodes lie outside the cone (or
+        a seeded node was reused unchanged under that seed).
 
         Raises ``ValueError`` (unknown/overlapping targets, unknown or unfinished source),
         :class:`~jepadag.log.ChainError` (tampered source), :class:`ReplayMismatch`
@@ -1206,6 +1325,15 @@ class Runner:
             tree, added = None, ()
             for kind in dict.fromkeys(source.nodes[n].kind for n in ids):
                 tree, added = self._normalize(kind, value)
+            if target.by != "id":
+                for added_spec in added:
+                    if target.matches("", added_spec.key, added_spec.kind, added_spec.to_dict().get("address")):
+                        raise ValueError(
+                            f"replace_outputs[{target}]: the replacement adds node {added_spec.key!r}, "
+                            "which the same target matches; every generation would be replaced and "
+                            "expand again without bound (target the node by id, or add a node the "
+                            "target does not match)"
+                        )
             interventions.append(_Intervention("replace_outputs", target, ids, output=tree, added=added))
         for target in ranked(groups["replace_params"]):
             value = param_map[target]
@@ -1241,7 +1369,7 @@ class Runner:
         for entry in source_cf.get("targets", []) or []:
             op = entry.get("op")
             if op not in _INHERITABLE:
-                continue
+                continue  # replacement executors and seeds: see ``world_only`` below
             iv = _Intervention(op, Target.from_dict(entry["target"]), [], inherited=True)
             if op == "replace_outputs":
                 iv.output = entry["output"]
@@ -1272,6 +1400,38 @@ class Runner:
                     iv.output = source.nodes[n].output
                     iv.added = tuple(spec_from_dict(d) for d in source.nodes[n].added_specs)
                 carried.append(iv)
+        # Replacement executors and per-node seeds of the source world cannot be
+        # re-applied (the callable is not in the log; a seed is only re-applied on
+        # request).  They are carried as records only: a node that carries one and is
+        # re-executed here without it is reported as "not_inheritable".
+        source_bound: dict[int, list[str]] = {}
+        for n, bound_records in source.interventions().items():
+            for bound_record in bound_records:
+                source_bound.setdefault(bound_record["target"], []).append(n)
+        source_records = (source.completion or {}).get("interventions")
+        for index, entry in enumerate(source_cf.get("targets", []) or []):
+            op = entry.get("op")
+            seeded = op == "resample" and "seed" in entry
+            if op != "replace_executors" and not seeded:
+                continue
+            if entry.get("inherited"):
+                # Still carried only by nodes the source reproduced from its own source.
+                declared = source_records[index] if isinstance(source_records, list) and index < len(source_records) else {}
+                ids = [
+                    n for n in declared.get("source_ids", []) or []
+                    if n in source.nodes and source.nodes[n].origin in ("pinned_copy", "pinned_replay")
+                ]
+            else:
+                ids = source_bound.get(index, [])
+            if not ids:
+                continue
+            iv = _Intervention(op, Target.from_dict(entry["target"]), order(ids), inherited=True, world_only=True)
+            if op == "replace_executors":
+                iv.executor_name = entry.get("executor")
+                iv.identity = entry.get("identity")
+            else:
+                iv.has_seed, iv.seed = True, entry.get("seed")
+            carried.append(iv)
         interventions.extend(carried)
         for index, iv in enumerate(interventions):
             iv.index = index
@@ -1798,6 +1958,11 @@ class Runner:
         except Exception as exc:
             error = exc
             added = []
+        finally:
+            # A context kept beyond the executor (closure, callback, worker thread) can no
+            # longer write: a late ctx.record raises ContextClosed before anything is logged.
+            if ctx is not None:
+                ctx.close()
         if ctx is not None and ctx.sink_error is not None:
             raise ctx.sink_error  # the log refused an activity event: not a node failure
         if ctx is not None and ctx.refused is not None:
@@ -1916,7 +2081,9 @@ class Runner:
         if src.state == NodeState.COMPLETED:
             if plan.pinned_mode == "replay" and plan.replayable(nid):
                 store = ActivityStore(s.graph.activities.get(nid, {}).values(), sealed=True)
-                seed = src.seed if src.seed is not None else plan.source_seed
+                # The seed the source logged for the node (a logged ``None`` included);
+                # logs without a NODE_STARTED seed field fall back to the source run seed.
+                seed = src.seed if (src.has_seed or src.seed is not None) else plan.source_seed
                 # Show the executor the attempt the source settled on, so a node that
                 # succeeded on a retry (e.g. ctx.attempt in its request) replays that attempt.
                 settled = src.last_attempt if src.last_attempt is not None else max(src.attempts, 1)
@@ -1996,6 +2163,21 @@ class Runner:
         if binding.op == "replace_params":
             payload = dict(payload)
             payload["params"] = as_tree(binding.params)
+        elif not binding.inherited and binding.op in _EXECUTION_OPS:
+            # do(params) of the source world is orthogonal to how the node is executed: an
+            # explicit resample / replacement executor keeps the inherited params.
+            carried = [
+                iv for iv in plan.interventions
+                if iv.inherited
+                and iv.op == "replace_params"
+                and iv.target.matches(nid, payload["key"], payload["kind"], address)
+                and iv.eligible(plan.source, nid)
+            ]
+            if carried:
+                composed = min(carried, key=lambda iv: (_TARGET_RANK[iv.target.by], iv.index))
+                payload = dict(payload)
+                payload["params"] = as_tree(composed.params)
+                s.param_bindings[nid] = composed
         return binding, payload
 
     def _on_counterfactual_created(self, s: _Session, nid: str, binding: _Intervention | None = None) -> None:
@@ -2020,10 +2202,22 @@ class Runner:
         s.bindings[nid] = binding
         binding.bound.append(nid)
         s.emit(EventType.INTERVENTION_BOUND, nid, {"op": binding.op, "target": binding.index})
+        composed = s.param_bindings.get(nid)
+        if composed is not None:
+            composed.bound.append(nid)
+            s.emit(EventType.INTERVENTION_BOUND, nid, {"op": composed.op, "target": composed.index})
         if binding.op == "remove":
             reason = "removed (inherited from the source run)" if binding.inherited else "removed"
             s.emit(EventType.NODE_REMOVED, nid, {"origin": "counterfactual", "reason": reason})
         elif binding.op == "replace_outputs":
+            chain = s.replace_chain.get(rec.creator, frozenset()) if rec.creator is not None else frozenset()
+            if binding.index in chain:
+                raise CounterfactualViolation(
+                    f"replace_outputs target {binding.target} bound node {nid}, which was added by a "
+                    "chain of replaced outputs that starts at a node the same target bound: the "
+                    "expansion would never end (target the nodes by id, or change the added nodes)"
+                )
+            s.replace_chain[nid] = chain | {binding.index}
             s.emit(
                 EventType.NODE_COMPLETED,
                 nid,
@@ -2075,7 +2269,9 @@ class Runner:
                 and iv.target.matches(n, graph.nodes[n].key, graph.nodes[n].kind, graph.nodes[n].address)
                 for n, other in s.bindings.items()
             )
-            if bound:
+            if iv.world_only:
+                status = self._world_only_status(s, iv)
+            elif bound:
                 status = "applied"
             elif overridden:
                 status = "overridden"
@@ -2099,6 +2295,33 @@ class Runner:
             records.append(record)
         return records
 
+    @staticmethod
+    def _world_only_status(s: _Session, iv: _Intervention) -> str:
+        """Status of an inherited replacement executor / per-node seed (never bound):
+        ``"not_inheritable"`` when a node that carried it in the source was executed here
+        without it and no explicit intervention superseded it."""
+        plan = s.plan
+        assert plan is not None
+        in_cone = [n for n in iv.source_ids if n in plan.cone]
+        superseded = kept = False
+        for n in in_cone:
+            explicit = s.bindings.get(n)
+            if explicit is not None and not explicit.inherited and explicit.op in _SUPERSEDES[iv.op]:
+                superseded = True
+                continue
+            rec = s.graph.nodes.get(n)
+            if rec is None or rec.attempts == 0:
+                continue  # never executed here: nothing was dropped
+            if iv.op == "resample" and rec.has_seed and _same_tree([rec.seed], [iv.seed]):
+                kept = True  # reproduced under the seed the source gave it
+                continue
+            return "not_inheritable"
+        if superseded:
+            return "overridden"
+        if kept or len(in_cone) < len(iv.source_ids):
+            return "pinned"
+        return "not_created"
+
     def _enforce_application(self, s: _Session, records: Sequence[dict]) -> None:
         plan = s.plan
         assert plan is not None
@@ -2116,6 +2339,16 @@ class Runner:
                 "intervention target(s) were not applied: " + describe(missed)
                 + ". The node was re-created under another id: target it with Target.address/"
                 "Target.key/Target.kind, or pass on_unapplied='record'",
+                records,
+            )
+        dropped = [r for r in records if r["status"] == "not_inheritable"]
+        if dropped and plan.on_unapplied == "raise":
+            raise UnappliedIntervention(
+                "the source world's intervention(s) cannot be inherited: " + describe(dropped)
+                + ". The source ran these nodes with a replacement executor or a per-node seed "
+                "and this counterfactual re-executed them without it: supply it again "
+                "(replace_executors=/resample_seeds=), or pass on_unapplied='record' to "
+                "accept the registered executor and the run seed",
                 records,
             )
         if plan.strict_targets:

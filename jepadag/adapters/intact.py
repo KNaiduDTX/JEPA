@@ -31,8 +31,25 @@ Contents
   weights.  Deterministic contract violations (missing observation keys, batch or frame
   mismatches, a model not in eval mode) fail the node with a never-retried
   :class:`~jepadag.runner.TerminalError` before any model call.
+* :class:`InfoSources` -- a declaration of which input supplies each observation field
+  (``pixels``, ``goal``, ``action``).  Without it the executors keep their lookup
+  (params, then the single input carrying the observation, then the executor default)
+  but fail the node with reason ``"ambiguous_observation"`` when more than one completed
+  input carries one.
+* :class:`ModelHandle`, :class:`ModelStore` -- a private frozen copy of a model whose
+  identity is computed once and re-verified at run boundaries, and an in-memory table of
+  such handles so that a model can be handed to an executor through the graph
+  (``output["model_ref"]``, ``model_input=``).  An executor that would ignore a model
+  reference on one of its inputs fails the node (``"model_input_ignored"``).
+* :class:`IntactPlanNoiseExecutor` -- a pure node that adds keyed Gaussian noise to one
+  recorded Direct plan, so a K-sample pool costs one actor call.
+* :func:`prefix_energies` -- the verifier energy of every plan prefix from one rollout.
+* ``fingerprint_mode="identity"`` (opt-in, :data:`IDENTITY_FIELDS`) keeps only the model
+  identity in the content address and records the full environment fingerprint as the
+  activity's numerics profile; the default ``"strict"`` is unchanged.
 * :class:`GuardedSelect` -- Guarded A's merge rule as a phi selector:
-  ``EnergyAnchored(margin=0)`` over a recorded pool.
+  ``EnergyAnchored(margin=0)`` over a recorded pool (``anchor_by`` / ``on_missing_anchor``
+  pass through; the defaults keep the identity it always had).
 * :func:`tiny_intact`, :func:`tiny_info` -- a CPU test model built from the *real*
   ``module.ARPredictor``, ``module.Embedder``, ``module.IntentActionActor`` and
   ``jepa.JEPA`` with a linear stand-in encoder and perturbed AdaLN modulation.

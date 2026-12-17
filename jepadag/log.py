@@ -76,7 +76,8 @@ class EventType:
 
     Types beginning with :attr:`EXT_PREFIX` are reserved for extensions: they are part of
     the hash chain but carry no graph state.  The fold accepts them while the run is open
-    and refuses them once the run is closed.
+    and refuses them once the run is closed (except in a run declaring
+    ``jepadag.log/1``, where they stay ignored as in 0.1.0).
     """
 
     RUN_STARTED = "RUN_STARTED"

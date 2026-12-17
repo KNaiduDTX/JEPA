@@ -19,7 +19,19 @@ On top of the core (also standard library only, re-exported here):
   executor (J7, J6), proposer/verifier executors, offline phi re-evaluation and attribution;
 * :mod:`jepadag.variance` -- per-node flip rates by exact counterfactual resampling.
 
-Adapters are imported explicitly: :mod:`jepadag.adapters.dyndag` (DYNDAG store audit,
+Every name in the ``__all__`` of the modules above is re-exported here under the same
+name, with one exception: :data:`jepadag.selectors.VERSION` (the selector-semantics
+version, not the package version) is exported as ``SELECTOR_VERSION``.
+
+Imported explicitly, never from here (standard library only):
+
+* :mod:`jepadag.games` -- :class:`~jepadag.games.CounterfactualGame`: coalition values by
+  re-execution with common random numbers, stored attribution manifests;
+* :mod:`jepadag.lifecycle` -- :func:`~jepadag.lifecycle.resume_run`: continue an
+  interrupted run from its log.
+
+Adapters are imported explicitly as well: :mod:`jepadag.adapters.dyndag` (DYNDAG store
+audit, standard library only), :mod:`jepadag.adapters.llm` (LLM clients and executors,
 standard library only) and :mod:`jepadag.adapters.intact` (torch, imported lazily).
 Importing :mod:`jepadag` never imports torch.
 """
@@ -28,6 +40,7 @@ from ._version import LOG_FORMAT, __version__
 from .activities import (
     FAILED_INPUT_KEY,
     ActivityConflict,
+    ContextClosed,
     ActivityError,
     ActivityRecord,
     ActivityStore,
@@ -208,6 +221,7 @@ __all__ = [
     # activities
     "FAILED_INPUT_KEY",
     "ActivityConflict",
+    "ContextClosed",
     "ActivityError",
     "ActivityRecord",
     "ActivityStore",
@@ -423,4 +437,47 @@ __all__ += [
     "VarianceReport",
     "flip_rate_interval",
     "node_variance",
+]
+
+# -- integration: the remaining names of each re-exported module's __all__ ------------------
+# (jepadag/tests/test_core_exports.py holds every module's __all__ to this list.)
+from .activities import activity_key_tree  # noqa: E402
+from .canonical import (  # noqa: E402
+    CODEC_KEY,
+    MAX_INT_DIGITS,
+    as_tree,
+    codec_names,
+    dumps_tree,
+    tree_sha256,
+    validate_tree,
+)
+from .determinism import DETERMINISTIC_MODEL, EXACT_REGIMES, PURE, STOCHASTIC  # noqa: E402
+from .graph import KEY_PATTERN, JoinRecord, is_node_id, make_id, spec_from_dict  # noqa: E402
+from .log import compute_event_hash  # noqa: E402
+from .runner import Executor  # noqa: E402
+from .selectors import canonical_json, natural_key, sha256_of  # noqa: E402
+
+__all__ += [
+    "activity_key_tree",
+    "CODEC_KEY",
+    "MAX_INT_DIGITS",
+    "as_tree",
+    "codec_names",
+    "dumps_tree",
+    "tree_sha256",
+    "validate_tree",
+    "DETERMINISTIC_MODEL",
+    "EXACT_REGIMES",
+    "PURE",
+    "STOCHASTIC",
+    "KEY_PATTERN",
+    "JoinRecord",
+    "is_node_id",
+    "make_id",
+    "spec_from_dict",
+    "compute_event_hash",
+    "Executor",
+    "canonical_json",
+    "natural_key",
+    "sha256_of",
 ]

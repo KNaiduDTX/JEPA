@@ -51,7 +51,7 @@ from typing import Any, Callable, Hashable, Iterable, Mapping, Sequence
 from .attribution import MAX_PLAYERS, Game
 from .attribution import shapley as _shapley
 from .canonical import as_tree, decode, dumps_tree, to_canonical, tree_sha256
-from .graph import Graph
+from .graph import Graph, GraphError
 from .log import ChainError, EventLog, verify_events
 from .runner import CallCounts, ExecutionResult, ReplayMismatch, Runner, RunResult, Target, load_run, verify_run
 
@@ -317,7 +317,8 @@ class CounterfactualGame(Game):
         cost of a run is known only after it ran: :class:`GameBudgetExceeded` is raised
         right after the run that takes the total above the budget (its calls were made;
         the run is in the manifest).  From then on the game starts no run and returns no
-        value: every evaluation raises again.
+        value: every ``game(S)`` call raises again, also for coalitions valued before the
+        budget was exceeded (their entries stay in :meth:`manifest`).
     ``max_players``
         Cap for exact enumeration (``2^n`` coalition runs, times the number of seeds).
         With more players :meth:`shapley` and :meth:`report` refuse; pass the game to
@@ -462,6 +463,11 @@ class CounterfactualGame(Game):
         super().__init__(names, self._coalition_value, max_players=max(max_players, len(names)))
 
     # ------------------------------------------------------------------ evaluation
+    def __call__(self, coalition: Iterable[Hashable]) -> Fraction:
+        if self.max_fresh_calls is not None and self._spent > self.max_fresh_calls:
+            raise GameBudgetExceeded(self._spent, self.max_fresh_calls)
+        return super().__call__(coalition)
+
     @property
     def fresh_calls(self) -> int:
         """Fresh (billed) activity calls made by the game's runs so far."""
@@ -812,6 +818,79 @@ class CounterfactualGame(Game):
         return manifest_id
 
 
+def _target_record(entry: Mapping[str, Any], seed: Any = None, *, seeded: bool = False) -> str:
+    """Canonical text of what one intervention does (op, target and content), from an
+    ``Absent.describe()`` record or from a target logged by a counterfactual."""
+    op = entry.get("op")
+    out: dict[str, Any] = {"op": op, "target": entry.get("target")}
+    if op == "replace_outputs":
+        out["output"] = entry.get("output")
+        out["added"] = entry.get("added") or []
+    elif op == "replace_params":
+        out["params"] = entry.get("params")
+    elif op == "replace_executors":
+        out["executor"] = entry.get("executor")
+        if entry.get("identity") is not None:
+            out["identity"] = entry.get("identity")
+    elif op == "resample":
+        if seeded or "seed" in entry:
+            out["seed"] = [seed if seeded else entry.get("seed")]
+    return dumps_tree(as_tree(out))
+
+
+def _binding_problems(
+    manifest: Mapping[str, Any], entry: Mapping[str, Any], spec: Mapping[str, Any], source: Graph | None
+) -> list[str]:
+    """Compare the interventions the manifest implies for ``entry`` (the absence
+    interventions of the players outside its coalition, and the seeded resample targets)
+    with the explicit targets its counterfactual run logged."""
+    players = manifest.get("players")
+    coalition = entry.get("coalition")
+    if not isinstance(players, Mapping) or not isinstance(coalition, list):
+        return ["the manifest has no players table or the entry no coalition list"]
+    if len(set(map(str, coalition))) != len(coalition) or any(p not in players for p in coalition):
+        return ["the coalition is not a set of the manifest's players"]
+    seeds = manifest.get("seeds")
+    seed = entry.get("seed")
+    if (seeds is None and seed is not None) or (
+        seeds is not None and dumps_tree(as_tree(seed)) not in {dumps_tree(as_tree(x)) for x in seeds}
+    ):
+        return ["the entry's seed is not one of the manifest's seeds"]
+    absent = [name for name in players if name not in coalition]
+    expected: set[str] = set()
+    intervened: set[str] = set()
+    try:
+        for name in absent:
+            for item in players[name]:
+                expected.add(_target_record(item))
+                if source is not None:
+                    intervened |= _resolve(source, Target.from_dict(item["target"]))
+        if seeds is not None:
+            if source is None:
+                return []  # reported already: the source run is missing or does not verify
+            for raw in manifest.get("resample") or []:
+                target = Target.from_dict(raw)
+                ids = _resolve(source, target)
+                if not ids & intervened:
+                    expected.add(_target_record({"op": "resample", "target": raw}, seed, seeded=True))
+                else:
+                    for nid in ids - intervened:
+                        expected.add(_target_record(
+                            {"op": "resample", "target": Target.id(nid).to_dict()}, seed, seeded=True))
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        return [f"the manifest's player or resample records are malformed ({type(exc).__name__})"]
+    targets = spec.get("targets")
+    if not isinstance(targets, list):
+        return ["its run logged no targets, so the coalition cannot be checked against it"]
+    observed = {_target_record(t) for t in targets if isinstance(t, dict) and not t.get("inherited")}
+    if observed != expected:
+        return [
+            "the run's logged interventions are not the absence interventions of the players "
+            "outside this coalition (and its seed)"
+        ]
+    return []
+
+
 def verify_manifest(
     log: EventLog,
     manifest: Mapping[str, Any] | str,
@@ -829,7 +908,13 @@ def verify_manifest(
     be in the log, verify, and have the digest the counterfactual logged) and has the
     recorded chain digest, status and -- except for the source entry -- fresh-call count
     and billed cost; every counterfactual entry names the manifest's source run; the
-    source run has the recorded ``source_digest``.
+    source run has the recorded ``source_digest``; the source entry's coalition is the full
+    player list; and the explicit targets every counterfactual entry's run logged (op,
+    target, replaced output/added nodes/params, executor name and descriptor, resample
+    seed) are exactly the absence interventions ``manifest["players"]`` gives the players
+    outside the entry's coalition plus the manifest's resample targets under the entry's
+    seed -- so relabelling coalitions or seeds between runs is detected.  (An executor is
+    bound by its logged name and descriptor only.)
 
     Values are re-derived only when ``value`` is given (the game's value callable has no
     logged identity): each non-failed entry's recorded value must then equal
@@ -866,6 +951,12 @@ def verify_manifest(
     if digest != manifest.get("manifest_digest"):
         problems.append("manifest_digest does not match the entries")
     source_id = manifest.get("source_run_id")
+    source_graph: Graph | None = None
+    if isinstance(source_id, str) and log.has_run(source_id):
+        try:
+            source_graph = load_run(log, source_id)
+        except (ValueError, GraphError):
+            source_graph = None  # reported per entry by verify_run(sources=True)
     checked: dict[str, tuple[Any, Graph | None]] = {}
     for entry in entries:
         run_id = entry.get("run_id")
@@ -895,11 +986,22 @@ def verify_manifest(
                 problems.append(f"{label}: the source entry names {run_id!r}, the manifest {source_id!r}")
             if report.digest != manifest.get("source_digest"):
                 problems.append("the source run has a different digest than the manifest's source_digest")
+            players = manifest.get("players")
+            if (
+                not isinstance(players, Mapping) or not isinstance(entry.get("coalition"), list)
+                or sorted(map(str, entry["coalition"])) != sorted(map(str, players))
+                or entry.get("seed") is not None
+            ):
+                problems.append(f"{label}: the source entry is not the unseeded grand coalition")
         else:
             if not isinstance(spec, dict) or spec.get("source_run_id") != source_id:
                 problems.append(f"{label}: run {run_id!r} is not a counterfactual of {source_id!r}")
             elif spec.get("source_digest") != manifest.get("source_digest"):
                 problems.append(f"{label}: run {run_id!r} was derived from another source digest")
+            else:
+                problems.extend(
+                    f"{label}: run {run_id!r}: {p}" for p in _binding_problems(manifest, entry, spec, source_graph)
+                )
             counts = CallCounts.from_graph(graph)
             if counts.total_fresh != entry.get("fresh_calls") or graph.billed_cost() != entry.get("billed_cost"):
                 problems.append(f"{label}: run {run_id!r} has different fresh calls or billed cost than recorded")

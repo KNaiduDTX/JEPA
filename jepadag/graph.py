@@ -70,7 +70,12 @@ Closed runs
   After ``RUN_COMPLETED``, or after a ``RUN_ABORTED`` that was not resumed, the fold
   refuses every further event, including ``ext:`` extension events (which would otherwise
   change the run digest without changing any hash the run declares).  ``ext:`` events
-  while the run is open are counted and otherwise ignored.
+  while the run is open are counted and otherwise ignored.  Exception: a run that declares
+  format ``jepadag.log/1`` keeps the 0.1.0 contract, under which ``ext:`` events are
+  counted and ignored also after the run closed (stored ``/1`` logs annotated after
+  completion keep folding and verifying; their digest then covers the annotations, and a
+  deleted trailing annotation is not detectable from the log alone).  A run that declares
+  no format gets the strict rule.
 
 Backward compatibility of the hashes (J5)
   Addresses, interventions, the resume count and an activity's effect/numerics enter the
@@ -126,6 +131,7 @@ KEY_PATTERN = r"[A-Za-z0-9_][A-Za-z0-9_:\-]*"
 _KEY_RE = re.compile(rf"^{KEY_PATTERN}$")
 _ID_RE = re.compile(rf"^(?P<key>{KEY_PATTERN})\.g(?P<gen>0|[1-9][0-9]*)$")
 _DIGITS = re.compile(r"([0-9]+)")
+_LEGACY_FORMAT = "jepadag.log/1"  # 0.1.0: ext: events are ignored also after a run closed
 
 
 class GraphError(ValueError):
@@ -377,7 +383,9 @@ class NodeRecord:
     is the attempt number the last invocation was shown as ``ctx.attempt`` (for a settled
     node: the attempt it settled on; a counterfactual's pinned replay shows the source's
     settled attempt, so it can exceed ``attempts``); ``seed`` is the run seed the last
-    attempt's :meth:`~jepadag.activities.Context.rng` streams were keyed by; ``cost`` is
+    attempt's :meth:`~jepadag.activities.Context.rng` streams were keyed by; ``has_seed``
+    is True iff the last ``NODE_STARTED`` payload carried a ``seed`` field (so a logged
+    seed of ``None`` is distinguishable from no logged seed; not hashed); ``cost`` is
     the billed cost (fresh activities only); ``pinned_source_cost`` is the sum of the
     ``source_cost`` declared by this node's ``ACTIVITY_PINNED`` events; ``address`` is the
     declared logical address (canonical tree) or ``None``; ``interventions`` lists the
@@ -412,6 +420,7 @@ class NodeRecord:
     address: Any = None
     interventions: list[dict] = field(default_factory=list)
     pinned_source_cost: float = 0.0
+    has_seed: bool = False
 
     def creation_tree(self) -> dict:
         """Return the canonical record of how this node was created (compared by
@@ -517,7 +526,7 @@ class Graph:
 
         Raises :class:`GraphError` (or a subclass) when the event contradicts the
         contract: events before ``RUN_STARTED`` or after the run closed (``ext:`` events
-        included once the run is closed), unknown types, a declared log format this
+        included once the run is closed, except in a ``jepadag.log/1`` run), unknown types, a declared log format this
         version does not fold (:class:`FormatError`), SSA/acyclicity violations, a reused
         address, starting a node that is not ready, settling a node twice, or an activity
         whose key is not its content address.
@@ -528,7 +537,7 @@ class Graph:
             raise GraphError(f"event of run {e.run_id!r} folded into run {self.run_id!r}")
         t = e.type
         if t.startswith(EventType.EXT_PREFIX):
-            if self.completion is not None or self.aborted is not None:
+            if (self.completion is not None or self.aborted is not None) and self.log_format != _LEGACY_FORMAT:
                 raise GraphError(f"{t} after the run closed (a closed run accepts no events)")
             self._events_applied += 1
             return
@@ -704,6 +713,7 @@ class Graph:
         attempt = e.payload.get("attempt")
         rec.last_attempt = attempt if type(attempt) is int and attempt >= 1 else None
         rec.seed = e.payload.get("seed")
+        rec.has_seed = "seed" in e.payload
         if e.payload.get("origin") == "pinned_replay":
             rec.pinned_executions += 1
 

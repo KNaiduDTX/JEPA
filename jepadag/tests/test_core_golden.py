@@ -114,12 +114,27 @@ def test_counterfactual_copy_on_the_golden_counterfactual_and_refinement_sources
 
 
 def test_golden_logs_refold_incrementally_and_reject_new_events_after_close():
+    """A ``jepadag.log/1`` run keeps the 0.1.0 contract: an ``ext:`` annotation appended
+    after completion is counted and ignored (the run verifies with unchanged hashes and
+    still serves as a source); any graph event after the close is refused."""
     from jepadag.graph import GraphError
 
     log, run_ids = golden_log()
     rid = run_ids["refinement"]
     g = Graph.replay(log.read(rid))
-    assert g.completion is not None
+    assert g.completion is not None and g.log_format == "jepadag.log/1"
+    hashes = g.hashes()
     log.append(rid, "ext:note", None, {"text": "late"})
-    with pytest.raises(GraphError):
+    annotated = Graph.replay(log.read(rid))
+    assert annotated.hashes() == hashes and annotated.events_applied == g.events_applied + 1
+    report = verify_run(log, rid)
+    assert report.ok and report.problems == ()
+    assert load_run(log, rid).hashes() == hashes  # counts as closed
+    calls: list = []
+    cf = Runner(log, refinement_registry({0: 0, 1: 2, 2: 1}, calls), run_seed=7).counterfactual(
+        rid, replace_outputs={"solver_0.g0": {"answer": 99, "rev": 0}}, pinned_mode="copy")
+    assert cf.replay.ok and verify_run(log, cf.run_id, sources=True).ok
+    log.append(rid, "NODE_CREATED", "late.g0", {"key": "late", "kind": "k", "generation": 0, "inputs": [],
+                                                 "params": {}, "allow_failed_inputs": False, "creator": None})
+    with pytest.raises(GraphError, match="after the run closed"):
         Graph.replay(log.read(rid))

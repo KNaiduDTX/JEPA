@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
@@ -82,6 +83,7 @@ __all__ = [
     "ActivityStore",
     "ActivityError",
     "ActivityConflict",
+    "ContextClosed",
     "UnpinnedActivityError",
     "EFFECTS",
     "NON_REEXECUTABLE_EFFECTS",
@@ -160,6 +162,11 @@ def activity_key(kind: str, request: Any, fingerprint: Any = None) -> str:
 
 class ActivityError(RuntimeError):
     """Base class for activity-store failures."""
+
+
+class ContextClosed(ActivityError):
+    """:meth:`Context.record` was called after the context was closed (its executor had
+    returned): nothing was recorded."""
 
 
 class ActivityConflict(ActivityError):
@@ -376,6 +383,8 @@ class Context:
         self.events: list[tuple[str, dict]] = []
         self.fresh_calls = 0
         self.replayed_calls = 0
+        self.closed = False
+        self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ activities
     def record(
@@ -406,6 +415,18 @@ class Context:
         stored record, not the new declaration).  Order on a miss: sealed-store check,
         then the context's ``guard`` (which may raise :class:`EffectRefused`), then
         ``fn``.  With a ``sink`` the event is delivered before this method returns.
+
+        Threads.  ``record`` may be called from several threads of one executor (e.g. a
+        thread pool fanning out model calls): the store lookup and the store update plus
+        event delivery are serialized by a per-context lock, while ``fn`` runs outside
+        it.  The order of the logged activity events then follows completion order, which
+        is not deterministic (the recorded *results* are replay-exact; the run's activity
+        hash covers the order that was logged).  Two threads that miss on the same content
+        address may both call ``fn``; the first result is recorded, an identical second
+        one is logged as a replay and a different one raises :class:`ActivityConflict`.
+        After :meth:`close` (the runner closes the context when the executor returns),
+        ``record`` raises :class:`ContextClosed` before anything is logged; a call whose
+        ``fn`` was still running at that point records nothing.
         """
         if not isinstance(kind, str) or not kind:
             raise ValueError("activity kind must be a non-empty str")
@@ -419,28 +440,20 @@ class Context:
         fingerprint_tree = None if fingerprint is None else to_canonical(fingerprint)
         numerics_tree = None if numerics is None else to_canonical(numerics)
         key = activity_key_tree(kind, request_tree, fingerprint_tree)
-        known = self.store.get(key)
-        if known is not None:
-            self._emit(
-                EventType.ACTIVITY_REPLAYED,
-                {
-                    "key": key,
-                    "kind": kind,
-                    "origin": known.origin,
-                    "cost": 0.0,
-                    "attempt": self.attempt,
-                },
-            )
-            self.replayed_calls += 1
-            return decode(known.result)
-        if self.store.sealed:
-            raise UnpinnedActivityError(self.node_id, kind, key)
-        if self.guard is not None:
-            try:
-                self.guard(kind, declared, self.node_id)
-            except EffectRefused as exc:
-                self.refused = exc
-                raise
+        with self._lock:
+            self._check_open()
+            known = self.store.get(key)
+            if known is not None:
+                return self._replay(key, kind, known)
+            if self.store.sealed:
+                raise UnpinnedActivityError(self.node_id, kind, key)
+            if self.guard is not None:
+                try:
+                    self.guard(kind, declared, self.node_id)
+                except EffectRefused as exc:
+                    self.refused = exc
+                    raise
+        # ``fn`` runs outside the lock, so activities of one node may run in parallel.
         result_tree = to_canonical(fn())
         record = ActivityRecord(
             key=key,
@@ -455,10 +468,47 @@ class Context:
             effect=declared,
             numerics=numerics_tree,
         )
-        self.store.put(record)
-        self._emit(EventType.ACTIVITY_RECORDED, record.recorded_payload())
-        self.fresh_calls += 1
+        with self._lock:
+            self._check_open()
+            known = self.store.get(key)
+            if known is not None:
+                # Another thread recorded the same content address while ``fn`` ran.
+                if not known.same_content(record):
+                    raise ActivityConflict(f"activity {key[:16]}... recorded with two results")
+                return self._replay(key, kind, known)
+            self.store.put(record)
+            self._emit(EventType.ACTIVITY_RECORDED, record.recorded_payload())
+            self.fresh_calls += 1
         return decode(result_tree)
+
+    def _replay(self, key: str, kind: str, known: ActivityRecord) -> Any:
+        self._emit(
+            EventType.ACTIVITY_REPLAYED,
+            {
+                "key": key,
+                "kind": kind,
+                "origin": known.origin,
+                "cost": 0.0,
+                "attempt": self.attempt,
+            },
+        )
+        self.replayed_calls += 1
+        return decode(known.result)
+
+    def _check_open(self) -> None:
+        if self.closed:
+            raise ContextClosed(
+                f"node {self.node_id!r}: context used after its executor returned "
+                "(ctx.record must be called before the executor returns)"
+            )
+
+    def close(self) -> None:
+        """Mark the context as finished: every later :meth:`record` raises
+        :class:`ContextClosed` and records nothing.  The runner calls this when the
+        executor returns or raises; it waits for a :meth:`record` bookkeeping step in
+        progress on another thread (not for a running activity function)."""
+        with self._lock:
+            self.closed = True
 
     def _emit(self, type: str, payload: dict) -> None:
         """Hand one activity event to the sink (write-through) or buffer it in ``events``."""
