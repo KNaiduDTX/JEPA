@@ -1,0 +1,540 @@
+"""Exact audits of planner changes on recorded solves.
+
+A sampling planner over a latent world model (INTACT's Guarded A, LeWM-style CEM) is a
+deterministic function of three things: the observation it is given, the model weights and
+the state of its random generator.  This module records those three things for every solve
+of a run and then answers, without the environment:
+
+* **Is the recording reproducible?**  :func:`reproducibility_probe` re-runs the same planner
+  on the recorded observations and compares actions and costs byte for byte.
+* **What would a different planner have decided?**  :func:`replay_audit` feeds the recorded
+  observations to another planner configuration and reports, per episode, the first solve at
+  which its executed action differs.  An episode with no difference is *certified
+  identical*: by induction the other planner would have seen exactly the recorded
+  observations and produced exactly the recorded trajectory, so its outcome is the recorded
+  outcome and it does not need to be re-run.  Only the remaining episodes do.
+* **What would stopping early have decided, at zero model calls?**  :func:`early_stop_audit`
+  reads the recorded per-round scores.  It is exact only for runs recorded with keyed noise
+  (see below) and refuses any other.
+* **How often did the search override the reference plan, and by how much?**
+  :func:`override_summary`.
+* **Rescues and harms between two recorded runs of the same episodes.**
+  :func:`paired_outcomes`, with an exact McNemar test.
+
+What the certificate assumes (each is recorded in the report, none is checked here):
+
+1. the environment and the evaluation loop are deterministic given the seed and the executed
+   actions;
+2. the planner reads nothing but the recorded ``info`` dict, the model and its generator;
+3. every solve of the other planner has the same batch shape as the recorded solve (the
+   evaluation loop does not drop environments when their episodes end);
+4. the comparison covers every action the loop executes (``executed=`` if it executes only a
+   prefix of the plan).
+
+Noise layouts.  ``noise="stream"`` leaves the planner's generator alone: one stream shared
+by all solves, as in the released INTACT evaluation.  A planner that draws fewer numbers
+then shifts the noise of every later solve, so nothing about it can be read off the
+recording; it must be replayed.  ``noise="keyed"`` reseeds the generator before every solve
+from ``(seed, episode, solve index)``.  Rounds inside a solve are then a prefix of each
+other, a change in one solve cannot move the noise of another, and stopping after round
+``r`` is decided exactly from the recorded scores.  Keyed noise is a different (equally
+valid) random layout from the released one: results under it are not the published numbers.
+
+Needs torch; imported lazily so that ``import jepadag`` stays torch-free.  The solver is any
+object with ``solve(info, init_action)``, ``model.get_cost`` and ``torch_gen`` (every
+``stable_worldmodel`` CEM solver, including INTACT's unmodified ``GuardedCEMSolver``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from math import comb
+from typing import Any, Callable, Mapping, Sequence
+
+from ..canonical import canonical_dumps
+
+__all__ = [
+    "SolveLog", "SolveRecorder", "AuditReport", "AuditError", "replay_audit",
+    "reproducibility_probe", "early_stop_audit", "override_summary", "paired_outcomes",
+    "keyed_seed", "ASSUMPTIONS",
+]
+
+ASSUMPTIONS = (
+    "environment and evaluation loop deterministic given seed and executed actions",
+    "planner reads only the recorded info, the model and its generator",
+    "same batch shape at every solve as in the recording",
+    "comparison covers every executed action",
+)
+
+_CONFIG_FIELDS = ("num_samples", "n_steps", "topk", "var_scale", "batch_size", "update_alpha",
+                  "std_floor", "std_cap", "horizon", "action_dim")
+
+
+class AuditError(RuntimeError):
+    """The recording cannot support the requested audit (the message says why)."""
+
+
+def _torch():
+    import torch
+    return torch
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _tensor_key(t: Any) -> str:
+    """sha256 over dtype, shape and raw bytes of a tensor (CPU, contiguous)."""
+    t = t.detach().cpu().contiguous()
+    head = f"{t.dtype}|{tuple(t.shape)}|".encode()
+    return _sha(head + t.numpy().tobytes())
+
+
+def keyed_seed(seed: int, episode: int, solve: int) -> int:
+    """The generator seed of one solve under ``noise="keyed"``."""
+    return int(_sha(f"jepadag.planner_audit/1|{seed}|{episode}|{solve}".encode())[:15], 16)
+
+
+def _describe(solver: Any) -> dict:
+    out: dict[str, Any] = {"class": type(solver).__name__}
+    for name in _CONFIG_FIELDS:
+        try:
+            value = getattr(solver, name)
+        except Exception:  # noqa: BLE001 - an unconfigured solver has no horizon yet
+            continue
+        if isinstance(value, (int, float, bool)):
+            out[name] = value
+    return out
+
+
+def _model_digest(model: Any) -> str:
+    h = hashlib.sha256()
+    for name, t in sorted(model.state_dict().items()):
+        h.update(name.encode())
+        h.update(_tensor_key(t).encode())
+    return h.hexdigest()
+
+
+class SolveLog:
+    """An append-only, hash-chained list of solve records plus the tensors they name.
+
+    Records are canonical-JSON dicts; tensors are held once per content hash.  ``verify()``
+    recomputes the chain and every tensor hash.  ``save``/``load`` use one ``torch`` file.
+    """
+
+    def __init__(self) -> None:
+        self.records: list[dict] = []
+        self.hashes: list[str] = []
+        self.tensors: dict[str, Any] = {}
+
+    def put(self, tensor: Any) -> str:
+        key = _tensor_key(tensor)
+        if key not in self.tensors:
+            self.tensors[key] = tensor.detach().cpu().clone()
+        return key
+
+    def get(self, key: str) -> Any:
+        if key not in self.tensors:
+            raise AuditError(f"tensor {key[:12]} named by the log is missing")
+        return self.tensors[key]
+
+    def append(self, record: Mapping[str, Any]) -> str:
+        body = json.loads(canonical_dumps(dict(record)))
+        prev = self.hashes[-1] if self.hashes else ""
+        digest = _sha((prev + "|" + canonical_dumps(body)).encode())
+        self.records.append(body)
+        self.hashes.append(digest)
+        return digest
+
+    @property
+    def digest(self) -> str:
+        return self.hashes[-1] if self.hashes else ""
+
+    def verify(self) -> list[str]:
+        """Problems found (empty list = chain and tensors intact)."""
+        problems, prev = [], ""
+        for i, (rec, stored) in enumerate(zip(self.records, self.hashes)):
+            if _sha((prev + "|" + canonical_dumps(rec)).encode()) != stored:
+                problems.append(f"record {i}: chain hash mismatch")
+            prev = stored
+        if len(self.records) != len(self.hashes):
+            problems.append("records and hashes differ in length")
+        for key, t in self.tensors.items():
+            if _tensor_key(t) != key:
+                problems.append(f"tensor {key[:12]}: content does not match its hash")
+        for i, rec in enumerate(self.records):
+            for key in _named_tensors(rec):
+                if key not in self.tensors:
+                    problems.append(f"record {i}: tensor {key[:12]} missing")
+        return problems
+
+    def solves(self) -> list[dict]:
+        return [r for r in self.records if r.get("type") == "solve"]
+
+    def outcomes(self) -> dict[tuple[int, int], bool]:
+        out: dict[tuple[int, int], bool] = {}
+        for r in self.records:
+            if r.get("type") == "outcome":
+                for env, ok in enumerate(r["success"]):
+                    out[(r["episode"], env)] = bool(ok)
+        return out
+
+    def save(self, path: str) -> None:
+        _torch().save({"records": canonical_dumps(self.records), "hashes": list(self.hashes),
+                       "tensors": dict(self.tensors)}, path)
+
+    @classmethod
+    def load(cls, path: str) -> "SolveLog":
+        data = _torch().load(path, weights_only=True)
+        log = cls()
+        log.records = json.loads(data["records"])
+        log.hashes = list(data["hashes"])
+        log.tensors = dict(data["tensors"])
+        problems = log.verify()
+        if problems:
+            raise AuditError("loaded log does not verify: " + "; ".join(problems[:3]))
+        return log
+
+
+def _named_tensors(rec: Mapping[str, Any]) -> list[str]:
+    if rec.get("type") != "solve":
+        return []
+    keys = list(rec["info"].values()) + [rec["actions"], rec["costs"]]
+    if rec.get("init_action"):
+        keys.append(rec["init_action"])
+    for rnd in rec["rounds"]:
+        keys += [rnd["costs"], rnd["best_plan"]]
+    return keys
+
+
+class _Spy:
+    """Captures every ``model.get_cost`` call made during one solve."""
+
+    def __init__(self, model: Any) -> None:
+        self.model, self.calls = model, []
+        self._orig = model.get_cost
+
+    def __enter__(self) -> "_Spy":
+        def spy(info: Any, candidates: Any) -> Any:
+            costs = self._orig(info, candidates)
+            self.calls.append((candidates.detach(), costs.detach().float()))
+            return costs
+        self.model.__dict__["get_cost"] = spy
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.model.__dict__.pop("get_cost", None)
+
+    @property
+    def sequences(self) -> int:
+        return sum(int(c.shape[0]) * int(c.shape[1]) for c, _ in self.calls)
+
+
+def _info_tensors(info: Mapping[str, Any]) -> dict:
+    torch = _torch()
+    out = {}
+    for key, value in info.items():
+        if not torch.is_tensor(value):
+            try:
+                value = torch.as_tensor(value)
+            except Exception as exc:  # noqa: BLE001
+                raise AuditError(f"info[{key!r}] is not a tensor or array; it cannot be recorded") from exc
+        out[key] = value
+    return out
+
+
+class SolveRecorder:
+    """Wraps a planner; every ``solve`` is recorded in ``log``.  The planner is not modified.
+
+    Use it wherever the solver is used (it forwards every other attribute).  Call
+    :meth:`begin_episode` when the environments reset and :meth:`set_outcomes` when their
+    episodes end.  ``noise="keyed"`` reseeds ``solver.torch_gen`` before each solve from
+    ``(seed, episode, solve index)``; ``noise="stream"`` leaves the generator alone.
+    ``reference_index`` is the candidate slot that holds the reference (Direct) plan in the
+    first scoring call (0 for Guarded A; ``None`` for planners without one).
+    """
+
+    def __init__(self, solver: Any, log: SolveLog | None = None, *, noise: str = "stream",
+                 seed: int = 0, reference_index: int | None = 0) -> None:
+        if noise not in ("stream", "keyed"):
+            raise ValueError("noise must be 'stream' or 'keyed'")
+        self.solver, self.log = solver, log if log is not None else SolveLog()
+        self.noise, self.seed, self.reference_index = noise, int(seed), reference_index
+        self.episode, self._t = -1, 0
+        self._model = _model_digest(solver.model)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.solver, name)
+
+    def begin_episode(self) -> int:
+        self.episode += 1
+        self._t = 0
+        return self.episode
+
+    def set_outcomes(self, success: Sequence[bool]) -> None:
+        self.log.append({"type": "outcome", "episode": self.episode, "success": [bool(s) for s in success]})
+
+    def __call__(self, info: Mapping[str, Any], init_action: Any = None) -> dict:
+        return self.solve(info, init_action)
+
+    def solve(self, info: Mapping[str, Any], init_action: Any = None) -> dict:
+        if self.episode < 0:
+            self.begin_episode()
+        if self.noise == "keyed":
+            self.solver.torch_gen.manual_seed(keyed_seed(self.seed, self.episode, self._t))
+        rng = _tensor_key(self.solver.torch_gen.get_state())
+        tensors = _info_tensors(info)
+        with _Spy(self.solver.model) as spy:
+            out = self.solver.solve(info, init_action)
+        self.log.append(_solve_record(self.log, spy, out, tensors, init_action, episode=self.episode,
+                                      t=self._t, rng=rng, noise=self.noise, seed=self.seed,
+                                      config=_describe(self.solver), model=self._model,
+                                      reference_index=self.reference_index))
+        self._t += 1
+        return out
+
+
+def _solve_record(log: SolveLog, spy: _Spy, out: Mapping[str, Any], tensors: Mapping[str, Any],
+                  init_action: Any, **meta: Any) -> dict:
+    torch = _torch()
+    ref = meta.pop("reference_index")
+    rounds = []
+    for candidates, costs in spy.calls:
+        index = costs.argmin(dim=1)
+        best = candidates[torch.arange(candidates.shape[0]), index]
+        rounds.append({"n": int(candidates.shape[1]), "costs": log.put(costs), "best_plan": log.put(best)})
+    actions = out["actions"]
+    record = {"type": "solve", **meta, "info": {k: log.put(v) for k, v in sorted(tensors.items())},
+              "init_action": log.put(init_action) if init_action is not None else None,
+              "rounds": rounds, "actions": log.put(actions),
+              "costs": log.put(torch.as_tensor(out["costs"], dtype=torch.float32)),
+              "sequences": spy.sequences, "envs": int(actions.shape[0])}
+    if ref is not None and spy.calls:
+        candidates, costs = spy.calls[0]
+        record["reference"] = {"plan": log.put(candidates[:, ref]), "cost": log.put(costs[:, ref])}
+    return record
+
+
+@dataclass
+class AuditReport:
+    """Result of an audit.  ``episodes`` maps ``(episode, env)`` to the index of the first solve
+    whose decision differs, or ``None`` when the whole episode is certified identical."""
+
+    kind: str
+    regime: str
+    recorded_config: dict
+    audited_config: dict
+    episodes: dict[tuple[int, int], int | None]
+    decisions_checked: int
+    decisions_identical: int
+    sequences_recorded: int
+    sequences_audit: int
+    cost_mismatches: int = 0
+    assumptions: tuple[str, ...] = ASSUMPTIONS
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def certified_identical(self) -> list[tuple[int, int]]:
+        return sorted(k for k, v in self.episodes.items() if v is None)
+
+    @property
+    def must_rerun(self) -> list[tuple[int, int]]:
+        return sorted(k for k, v in self.episodes.items() if v is not None)
+
+    @property
+    def ok(self) -> bool:
+        """True when nothing differs (the meaning of a passed reproducibility probe)."""
+        return not self.must_rerun and self.cost_mismatches == 0
+
+    def summary(self) -> dict:
+        n = len(self.episodes)
+        return {"kind": self.kind, "regime": self.regime, "episodes": n,
+                "certified_identical": len(self.certified_identical), "must_rerun": len(self.must_rerun),
+                "decisions_checked": self.decisions_checked, "decisions_identical": self.decisions_identical,
+                "sequences_recorded": self.sequences_recorded, "sequences_audit": self.sequences_audit,
+                "cost_mismatches": self.cost_mismatches}
+
+
+def _check_log(log: SolveLog) -> list[dict]:
+    problems = log.verify()
+    if problems:
+        raise AuditError("log does not verify: " + "; ".join(problems[:3]))
+    solves = log.solves()
+    if not solves:
+        raise AuditError("log holds no solves")
+    return solves
+
+
+def replay_audit(log: SolveLog, make_solver: Callable[[], Any], *, executed: int | None = None,
+                 compare_costs: bool = False, kind: str = "replay") -> AuditReport:
+    """Feed the recorded observations to another planner and find where its decisions differ.
+
+    ``make_solver()`` returns a fresh, configured planner (fresh generator).  Under a
+    ``"stream"`` recording it runs through the solves in recorded order with its own
+    generator, exactly as it would in a real run; under ``"keyed"`` its generator is reseeded
+    per solve with the recorded key.  ``executed`` limits the comparison to the first
+    ``executed`` plan steps (default: the whole plan).  A decision after an episode's first
+    difference is not counted: from there on the recorded observations are not the ones the
+    other planner would have seen.
+    """
+    torch = _torch()
+    solves = _check_log(log)
+    solver = make_solver()
+    noise = {s["noise"] for s in solves}
+    if len(noise) != 1:
+        raise AuditError("log mixes noise layouts")
+    regime = noise.pop()
+    episodes: dict[tuple[int, int], int | None] = {}
+    checked = identical = seq_audit = mismatched_costs = 0
+    for rec in solves:
+        info = {k: log.get(v) for k, v in rec["info"].items()}
+        init = log.get(rec["init_action"]) if rec["init_action"] else None
+        if regime == "keyed":
+            solver.torch_gen.manual_seed(keyed_seed(rec["seed"], rec["episode"], rec["t"]))
+        with _Spy(solver.model) as spy:
+            out = solver.solve(info, init)
+        seq_audit += spy.sequences
+        got, want = out["actions"], log.get(rec["actions"])
+        if got.shape[0] != want.shape[0]:
+            raise AuditError(f"solve {rec['t']}: batch shape differs from the recording")
+        steps = executed if executed is not None else min(got.shape[1], want.shape[1])
+        got_costs = torch.as_tensor(out["costs"], dtype=torch.float32)
+        want_costs = log.get(rec["costs"])
+        for env in range(want.shape[0]):
+            key = (rec["episode"], env)
+            if episodes.setdefault(key, None) is not None:
+                continue
+            checked += 1
+            same = (got.shape[1] >= steps and want.shape[1] >= steps
+                    and _tensor_key(got[env, :steps]) == _tensor_key(want[env, :steps]))
+            if same:
+                identical += 1
+                if compare_costs and _tensor_key(got_costs[env]) != _tensor_key(want_costs[env]):
+                    mismatched_costs += 1
+            else:
+                episodes[key] = rec["t"]
+    return AuditReport(kind, regime, solves[0]["config"], _describe(solver), episodes, checked, identical,
+                       sum(s["sequences"] for s in solves), seq_audit, mismatched_costs)
+
+
+def reproducibility_probe(log: SolveLog, make_solver: Callable[[], Any]) -> AuditReport:
+    """Re-run the recorded planner on the recorded observations.  ``report.ok`` iff every
+    action and every reported cost is byte-identical.  A failure means the deterministic
+    regime does not hold for this model, hardware and software, and no other audit of this
+    log is exact."""
+    solves = _check_log(log)
+    report = replay_audit(log, make_solver, compare_costs=True, kind="reproducibility")
+    same = {k: v for k, v in report.audited_config.items()} == solves[0]["config"]
+    if not same:
+        report.notes.append("the probe planner's configuration differs from the recorded one")
+    model = _model_digest(make_solver().model)
+    if model != solves[0]["model"]:
+        report.notes.append("the probe model's weights differ from the recorded ones")
+    return report
+
+
+def early_stop_audit(log: SolveLog, stop: int | Callable[[list[dict]], bool]) -> AuditReport:
+    """What the planner would have decided had it stopped early, at zero model calls.
+
+    ``stop`` is a round count (stop after that many scoring rounds) or a rule called after
+    each round with the list of that solve's round statistics so far for one environment
+    (``best_cost``, ``global_best_cost``, ``reference_cost``, ``mean_cost``, ``n``); it returns
+    True to stop.  The early decision is the lowest-cost candidate over the rounds scored so
+    far (first round wins ties, as in Guarded A's strict-improvement rule); the final
+    rescoring of the refitted mean is not part of it, so the audited planner is "the
+    recorded planner, stopped at that round, returning its best scored candidate".
+
+    Exact only for ``noise="keyed"`` recordings: with a shared stream, stopping early shifts
+    the noise of every later solve and the recording says nothing about them.  Raises
+    :class:`AuditError` otherwise.
+    """
+    solves = _check_log(log)
+    if any(s["noise"] != "keyed" for s in solves):
+        raise AuditError("early_stop_audit needs a recording made with noise='keyed'; a shared "
+                         "stream is shifted by stopping early, use replay_audit instead")
+    rule = stop if callable(stop) else (lambda rounds, r=int(stop): len(rounds) >= r)
+    if not callable(stop) and int(stop) < 1:
+        raise ValueError("stop must be at least 1 round")
+    episodes: dict[tuple[int, int], int | None] = {}
+    checked = identical = used = 0
+    for rec in solves:
+        want = log.get(rec["actions"])
+        search = [r for r in rec["rounds"] if r["n"] > 1] or rec["rounds"]
+        costs = [log.get(r["costs"]) for r in search]
+        plans = [log.get(r["best_plan"]) for r in search]
+        ref = log.get(rec["reference"]["cost"]) if "reference" in rec else None
+        for env in range(rec["envs"]):
+            key = (rec["episode"], env)
+            best_cost, best_round, stats = float("inf"), 0, []
+            for r, c in enumerate(costs):
+                row = c[env]
+                low = float(row.min())
+                if low < best_cost:
+                    best_cost, best_round = low, r
+                stats.append({"best_cost": low, "global_best_cost": best_cost, "mean_cost": float(row.mean()),
+                              "reference_cost": float(ref[env]) if ref is not None else None,
+                              "n": int(row.shape[0])})
+                used += int(row.shape[0])
+                if rule(list(stats)):
+                    break
+            if episodes.setdefault(key, None) is not None:
+                continue
+            checked += 1
+            if _tensor_key(plans[best_round][env]) == _tensor_key(want[env]):
+                identical += 1
+            else:
+                episodes[key] = rec["t"]
+    audited = dict(solves[0]["config"], early_stop=("rule" if callable(stop) else int(stop)))
+    report = AuditReport("early_stop", "keyed", solves[0]["config"], audited, episodes, checked, identical,
+                         sum(s["sequences"] for s in solves), 0)
+    report.notes.append(f"sequences the early-stopping planner would have scored: {used}")
+    report.notes.append("zero model calls were made by this audit")
+    return report
+
+
+def override_summary(log: SolveLog) -> dict:
+    """How often the planner's decision differs from its reference plan, and the cost margin.
+
+    Per solve and environment: ``overridden`` iff the chosen plan's bytes differ from the
+    reference plan's; ``margin`` = reference cost − chosen cost (the model's own estimate of
+    the improvement; it says nothing about the real outcome).
+    """
+    solves = _check_log(log)
+    rows = []
+    for rec in solves:
+        if "reference" not in rec:
+            raise AuditError("the recording has no reference plan (reference_index=None)")
+        plan, cost = log.get(rec["reference"]["plan"]), log.get(rec["reference"]["cost"])
+        actions, chosen = log.get(rec["actions"]), log.get(rec["costs"])
+        for env in range(rec["envs"]):
+            over = _tensor_key(plan[env].to(actions.dtype)) != _tensor_key(actions[env])
+            rows.append({"episode": rec["episode"], "t": rec["t"], "env": env, "overridden": over,
+                         "margin": float(cost[env]) - float(chosen[env])})
+    n, k = len(rows), sum(r["overridden"] for r in rows)
+    by_episode: dict[tuple[int, int], int] = {}
+    for r in rows:
+        by_episode[(r["episode"], r["env"])] = by_episode.get((r["episode"], r["env"]), 0) + r["overridden"]
+    return {"decisions": n, "overridden": k, "override_rate": (k / n if n else None),
+            "episodes": len(by_episode), "episodes_never_overridden": sum(v == 0 for v in by_episode.values()),
+            "rows": rows}
+
+
+def paired_outcomes(base: SolveLog, other: SolveLog) -> dict:
+    """Rescues and harms of ``other`` relative to ``base`` over the episodes both recorded.
+
+    ``rescued``: base failed, other succeeded; ``harmed``: the reverse.  ``p_value`` is the
+    exact two-sided McNemar (sign) test on the discordant pairs.
+    """
+    a, b = base.outcomes(), other.outcomes()
+    keys = sorted(set(a) & set(b))
+    if not keys:
+        raise AuditError("the two logs share no episode outcomes")
+    rescued = [k for k in keys if not a[k] and b[k]]
+    harmed = [k for k in keys if a[k] and not b[k]]
+    d, low = len(rescued) + len(harmed), min(len(rescued), len(harmed))
+    p = min(1.0, 2 * sum(comb(d, i) for i in range(low + 1)) / 2 ** d) if d else 1.0
+    return {"pairs": len(keys), "both_succeed": sum(a[k] and b[k] for k in keys),
+            "both_fail": sum(not a[k] and not b[k] for k in keys), "rescued": rescued, "harmed": harmed,
+            "p_value": p, "unpaired": len(set(a) ^ set(b))}
