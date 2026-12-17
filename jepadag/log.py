@@ -11,13 +11,22 @@ The log is the single source of truth: every state change of a run is an
 * the run *digest* is the last event's hash (``GENESIS_HASH`` for an empty run).
 
 Any edit, insertion, reordering, or deletion of a stored event that is followed by
-other events breaks the chain and is reported by :meth:`EventLog.verify_chain` /
-:func:`verify_events` as :class:`ChainError` (DYNDAG events are not chained, so tampering
-there is undetectable).  Deleting events from the *tail* leaves a valid shorter chain; it
-is detected only against a known digest (``expected_digest=``) or, for runs written by
-:class:`jepadag.runner.Runner`, by the missing closing event (``RUN_COMPLETED`` /
-``RUN_ABORTED``), which :func:`jepadag.runner.load_run` and
-:func:`jepadag.runner.verify_run` require.
+other events, made *without recomputing the later hashes*, breaks the chain and is
+reported by :meth:`EventLog.verify_chain` / :func:`verify_events` as :class:`ChainError`
+(DYNDAG events are not chained, so such edits are undetectable there).
+
+What the chain does **not** detect:
+
+* The chain is *unkeyed* (plain SHA-256, no signature or MAC).  Anyone who can write the
+  store can rewrite an event and recompute every downstream hash; the result is a
+  consistent chain that verifies.  Such a rewrite is detected only against a digest held
+  outside the store (``expected_digest=``).  The chain therefore gives evidence of
+  accidental corruption and of partial edits, not of a deliberate, consistent rewrite.
+* Deleting events from the *tail* leaves a valid shorter chain; it is detected only
+  against a known digest (``expected_digest=``) or, for runs written by
+  :class:`jepadag.runner.Runner`, by the missing closing event (``RUN_COMPLETED`` /
+  ``RUN_ABORTED``), which :func:`jepadag.runner.load_run` and
+  :func:`jepadag.runner.verify_run` require.
 
 Payloads are canonical JSON trees (:mod:`jepadag.canonical`).  Logs store the canonical
 text and parse it afresh on every :meth:`EventLog.read`, so mutating a returned event's
@@ -57,10 +66,17 @@ class ChainError(ValueError):
 
 
 class EventType:
-    """String constants for every event type the runner writes.
+    """String constants for event types.
+
+    :attr:`ALL` holds the twelve types of log format ``jepadag.log/1``.
+    :attr:`FORMAT_2` holds the types added by ``jepadag.log/2``: ``INTERVENTION_BOUND``
+    (an intervention was bound to a node) and ``RUN_RESUMED`` (an open or interrupted run
+    is being continued).  :attr:`KNOWN` is their union: every type
+    :class:`jepadag.graph.Graph` folds; the fold defines each type's contract.
 
     Types beginning with :attr:`EXT_PREFIX` are reserved for extensions: they are part of
-    the hash chain but ignored by the graph fold.
+    the hash chain but carry no graph state.  The fold accepts them while the run is open
+    and refuses them once the run is closed.
     """
 
     RUN_STARTED = "RUN_STARTED"
@@ -75,6 +91,8 @@ class EventType:
     ACTIVITY_RECORDED = "ACTIVITY_RECORDED"
     ACTIVITY_REPLAYED = "ACTIVITY_REPLAYED"
     ACTIVITY_PINNED = "ACTIVITY_PINNED"
+    INTERVENTION_BOUND = "INTERVENTION_BOUND"
+    RUN_RESUMED = "RUN_RESUMED"
 
     EXT_PREFIX = "ext:"
 
@@ -94,6 +112,12 @@ class EventType:
             ACTIVITY_PINNED,
         }
     )
+
+    #: Audit/lifecycle types added by log format ``jepadag.log/2``.
+    FORMAT_2 = frozenset({INTERVENTION_BOUND, RUN_RESUMED})
+
+    #: Every type the graph fold accepts (``ALL`` plus ``FORMAT_2``).
+    KNOWN = ALL | FORMAT_2
 
 
 @dataclass(frozen=True)

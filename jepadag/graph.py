@@ -40,6 +40,44 @@ Fail-closed readiness (J3)
   and the *root cause's* reason (the failed or removed node found by following first
   culprits upstream, e.g. ``"removed"`` or ``"timed_out"``), so a per-lineage verifier
   between a removed proposer and the phi does not mask why the lineage is missing.
+
+Log format
+  A ``RUN_STARTED`` payload that declares a ``format`` outside
+  :data:`jepadag._version.SUPPORTED_LOG_FORMATS` raises :class:`FormatError` before
+  anything else folds.  A payload without ``format`` is accepted.
+
+Addresses (J2)
+  A :class:`NodeSpec`/:class:`JoinSpec` may declare an ``address``: any canonical JSON
+  value other than ``None`` (e.g. ``["token", 37]``) naming the node's *logical* position
+  independently of its SSA id.  It is logged in ``NODE_CREATED`` (and ``JOIN_DECLARED``)
+  and the fold enforces that an address is used at most once per run
+  (:class:`WriteOnceError`).  :meth:`Graph.by_address` resolves it to the node id,
+  whatever generation the node was created at.  The fold gives addresses no other
+  meaning: what binds to an address (interventions, noise) is decided by the writer.
+
+Folded audit records
+  ``INTERVENTION_BOUND`` (``node_id`` = the bound node; payload ``{"op": str,
+  "target": int, ...}``) records that intervention number ``target`` of the run was bound
+  to that node; the fold keeps the payloads per node in event order
+  (:meth:`Graph.interventions`) and checks only that the node exists and the two fields
+  are well-typed -- it does not check that the intervention was actually carried out.
+  ``RUN_RESUMED`` marks the continuation of a run: legal on an open run, or on a run whose
+  ``RUN_ABORTED`` error reason is ``"interrupted"`` (which it re-opens); never after
+  ``RUN_COMPLETED`` or another abort.  Nodes left ``running`` stay ``running`` until a
+  ``NODE_FAILED(retry=True, origin="executed")`` event returns them to ``created``.
+
+Closed runs
+  After ``RUN_COMPLETED``, or after a ``RUN_ABORTED`` that was not resumed, the fold
+  refuses every further event, including ``ext:`` extension events (which would otherwise
+  change the run digest without changing any hash the run declares).  ``ext:`` events
+  while the run is open are counted and otherwise ignored.
+
+Backward compatibility of the hashes (J5)
+  Addresses, interventions, the resume count and an activity's effect/numerics enter the
+  structural/activity hashes and :meth:`NodeRecord.creation_tree` only when set, so a log
+  that uses none of them hashes exactly as it did before they existed.  A pin's
+  ``source_cost`` enters the activity hash except in runs that declare format
+  ``jepadag.log/1`` (whose declared hashes were computed without it).
 """
 
 from __future__ import annotations
@@ -50,20 +88,23 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
+from ._version import SUPPORTED_LOG_FORMATS
 from .activities import (
+    EFFECTS,
     FAILED_INPUT_KEY,
     ActivityRecord,
     activity_key_tree,
     failed_input_record,
     is_failed_input,
 )
-from .canonical import SerializationError, as_tree, decode, tree_sha256
+from .canonical import SerializationError, as_tree, decode, dumps_tree, to_canonical, tree_sha256
 from .log import Event, EventType
 
 __all__ = [
     "GraphError",
     "CycleError",
     "WriteOnceError",
+    "FormatError",
     "NodeState",
     "KEY_PATTERN",
     "make_id",
@@ -99,6 +140,10 @@ class CycleError(GraphError):
 class WriteOnceError(GraphError):
     """A node id was created twice, or a node was settled (completed/failed/removed) twice,
     or an activity key was recorded twice for one node."""
+
+
+class FormatError(GraphError):
+    """A ``RUN_STARTED`` event declares a log format this version does not fold."""
 
 
 class NodeState:
@@ -178,6 +223,20 @@ def _tuple_of_str(values: Any, what: str) -> tuple[str, ...]:
     return out
 
 
+def _check_address(address: Any) -> Any:
+    """Return the canonical tree of an address (``None`` = no address)."""
+    if address is None:
+        return None
+    return to_canonical(address)
+
+
+def _address_text(address: Any, what: str) -> str:
+    try:
+        return dumps_tree(address)
+    except SerializationError as exc:
+        raise GraphError(f"{what}: address is not canonical: {exc}") from exc
+
+
 @dataclass(frozen=True)
 class NodeSpec:
     """Declaration of one node to create.
@@ -186,7 +245,10 @@ class NodeSpec:
     ``inputs`` -- node ids or keys (see module docstring); ``params`` -- canonical dict handed
     to the executor as ``ctx.params``; ``allow_failed_inputs`` -- when True the node runs once
     every input is settled and receives failed-input records for failed/removed/blocked
-    inputs (default False: fail-closed).
+    inputs (default False: fail-closed); ``address`` -- optional logical address: a
+    canonical JSON value other than ``None``, unique per run (see module docstring).  It is
+    stored as its canonical tree; a non-canonical value raises
+    :class:`~jepadag.canonical.SerializationError`.
     """
 
     key: str
@@ -194,6 +256,7 @@ class NodeSpec:
     inputs: tuple[str, ...] = ()
     params: Mapping[str, Any] = field(default_factory=dict)
     allow_failed_inputs: bool = False
+    address: Any = None
 
     def __post_init__(self) -> None:
         _check_key(self.key, "node key")
@@ -203,10 +266,12 @@ class NodeSpec:
             raise GraphError("params must be a mapping")
         if type(self.allow_failed_inputs) is not bool:
             raise GraphError("allow_failed_inputs must be a bool")
+        object.__setattr__(self, "address", _check_address(self.address))
 
     def to_dict(self) -> dict:
-        """Return the canonical spec record logged in ``RUN_STARTED``/``NODE_COMPLETED``."""
-        return {
+        """Return the canonical spec record logged in ``RUN_STARTED``/``NODE_COMPLETED``
+        (``"address"`` is present only when the spec declares one)."""
+        record = {
             "type": "node",
             "key": self.key,
             "kind": self.kind,
@@ -214,6 +279,9 @@ class NodeSpec:
             "params": as_tree(dict(self.params)),
             "allow_failed_inputs": self.allow_failed_inputs,
         }
+        if self.address is not None:
+            record["address"] = as_tree(self.address)
+        return record
 
 
 @dataclass(frozen=True)
@@ -225,7 +293,8 @@ class JoinSpec:
     each join key (keys with no node are listed as ``missing``).  A join with missing keys
     and ``allow_failed_inputs=False`` fails immediately (fail-closed).  Because the
     materialization waits for quiescence, every lineage contributes its *final*
-    generation.
+    generation.  ``address`` (optional, as for :class:`NodeSpec`) is reserved when the join
+    is declared and becomes the address of the materialized node.
     """
 
     key: str
@@ -233,6 +302,7 @@ class JoinSpec:
     join_keys: tuple[str, ...]
     params: Mapping[str, Any] = field(default_factory=dict)
     allow_failed_inputs: bool = False
+    address: Any = None
 
     def __post_init__(self) -> None:
         _check_key(self.key, "join key")
@@ -249,10 +319,12 @@ class JoinSpec:
             raise GraphError("params must be a mapping")
         if type(self.allow_failed_inputs) is not bool:
             raise GraphError("allow_failed_inputs must be a bool")
+        object.__setattr__(self, "address", _check_address(self.address))
 
     def to_dict(self) -> dict:
-        """Return the canonical spec record logged in ``RUN_STARTED``/``NODE_COMPLETED``."""
-        return {
+        """Return the canonical spec record logged in ``RUN_STARTED``/``NODE_COMPLETED``
+        (``"address"`` is present only when the spec declares one)."""
+        record = {
             "type": "join",
             "key": self.key,
             "kind": self.kind,
@@ -260,6 +332,9 @@ class JoinSpec:
             "params": as_tree(dict(self.params)),
             "allow_failed_inputs": self.allow_failed_inputs,
         }
+        if self.address is not None:
+            record["address"] = as_tree(self.address)
+        return record
 
 
 def spec_from_dict(data: Mapping[str, Any]) -> NodeSpec | JoinSpec:
@@ -275,6 +350,7 @@ def spec_from_dict(data: Mapping[str, Any]) -> NodeSpec | JoinSpec:
             inputs=tuple(data.get("inputs", ())),
             params=data.get("params", {}),
             allow_failed_inputs=bool(data.get("allow_failed_inputs", False)),
+            address=data.get("address"),
         )
     if kind == "join":
         return JoinSpec(
@@ -283,6 +359,7 @@ def spec_from_dict(data: Mapping[str, Any]) -> NodeSpec | JoinSpec:
             join_keys=tuple(data["join_keys"]),
             params=data.get("params", {}),
             allow_failed_inputs=bool(data.get("allow_failed_inputs", False)),
+            address=data.get("address"),
         )
     raise GraphError(f"unknown spec record type {kind!r}")
 
@@ -301,7 +378,10 @@ class NodeRecord:
     node: the attempt it settled on; a counterfactual's pinned replay shows the source's
     settled attempt, so it can exceed ``attempts``); ``seed`` is the run seed the last
     attempt's :meth:`~jepadag.activities.Context.rng` streams were keyed by; ``cost`` is
-    the billed cost (fresh activities only).
+    the billed cost (fresh activities only); ``pinned_source_cost`` is the sum of the
+    ``source_cost`` declared by this node's ``ACTIVITY_PINNED`` events; ``address`` is the
+    declared logical address (canonical tree) or ``None``; ``interventions`` lists the
+    payloads of the ``INTERVENTION_BOUND`` events naming this node, in event order.
     """
 
     id: str
@@ -329,11 +409,14 @@ class NodeRecord:
     cost: float = 0.0
     seed: Any = None
     source_origin: str | None = None
+    address: Any = None
+    interventions: list[dict] = field(default_factory=list)
+    pinned_source_cost: float = 0.0
 
     def creation_tree(self) -> dict:
         """Return the canonical record of how this node was created (compared by
-        counterfactual pinning)."""
-        return {
+        counterfactual pinning).  ``"address"`` is present only when the node has one."""
+        tree = {
             "key": self.key,
             "kind": self.kind,
             "generation": self.generation,
@@ -343,6 +426,9 @@ class NodeRecord:
             "creator": self.creator,
             "join": self.join,
         }
+        if self.address is not None:
+            tree["address"] = self.address
+        return tree
 
 
 @dataclass
@@ -356,10 +442,12 @@ class JoinRecord:
     allow_failed_inputs: bool
     creator: str | None
     node_id: str | None = None
+    address: Any = None
 
     def tree(self) -> list:
-        """Return a canonical list representation (used by the structural hash)."""
-        return [
+        """Return a canonical list representation (used by the structural hash); the
+        address is appended only when the join declares one."""
+        row = [
             self.key,
             self.kind,
             list(self.join_keys),
@@ -368,6 +456,9 @@ class JoinRecord:
             self.creator,
             self.node_id,
         ]
+        if self.address is not None:
+            row.append({"address": self.address})
+        return row
 
 
 class Graph:
@@ -377,7 +468,8 @@ class Graph:
     payload), ``completion`` (``RUN_COMPLETED`` payload or ``None``), ``aborted``
     (``RUN_ABORTED`` payload or ``None``), ``nodes`` (id -> :class:`NodeRecord`, creation
     order), ``joins`` (key -> :class:`JoinRecord`), ``activities``
-    (node id -> {activity key -> :class:`~jepadag.activities.ActivityRecord`}).
+    (node id -> {activity key -> :class:`~jepadag.activities.ActivityRecord`}),
+    ``resumes`` (number of ``RUN_RESUMED`` events folded).
     """
 
     def __init__(self) -> None:
@@ -391,6 +483,9 @@ class Graph:
         self._by_key: dict[str, list[str]] = {}
         self._consumers: dict[str, list[str]] = {}
         self._events_applied = 0
+        self.resumes = 0
+        # canonical address text -> node id (None while reserved by a pending join)
+        self._addresses: dict[str, str | None] = {}
         # dispatch-order key per node, and the ids currently in state "created"
         self._order_keys: dict[str, tuple] = {}
         self._open: set[str] = set()
@@ -421,9 +516,11 @@ class Graph:
         """Fold one event.  This is the only way a graph changes.
 
         Raises :class:`GraphError` (or a subclass) when the event contradicts the
-        contract: events before ``RUN_STARTED`` or after the run closed, unknown types,
-        SSA/acyclicity violations, starting a node that is not ready, settling a node
-        twice, or an activity whose key is not its content address.
+        contract: events before ``RUN_STARTED`` or after the run closed (``ext:`` events
+        included once the run is closed), unknown types, a declared log format this
+        version does not fold (:class:`FormatError`), SSA/acyclicity violations, a reused
+        address, starting a node that is not ready, settling a node twice, or an activity
+        whose key is not its content address.
         """
         if self.run_id is None:
             self.run_id = e.run_id
@@ -431,14 +528,24 @@ class Graph:
             raise GraphError(f"event of run {e.run_id!r} folded into run {self.run_id!r}")
         t = e.type
         if t.startswith(EventType.EXT_PREFIX):
+            if self.completion is not None or self.aborted is not None:
+                raise GraphError(f"{t} after the run closed (a closed run accepts no events)")
             self._events_applied += 1
             return
-        if t not in EventType.ALL:
+        if t not in EventType.KNOWN:
             raise GraphError(f"unknown event type {t!r}")
         if t == EventType.RUN_STARTED:
             if self.run_info is not None or self._events_applied:
                 raise GraphError("RUN_STARTED must be the first and only start event")
+            fmt = e.payload.get("format") if isinstance(e.payload, dict) else None
+            if fmt is not None and fmt not in SUPPORTED_LOG_FORMATS:
+                raise FormatError(
+                    f"run {e.run_id!r} declares log format {fmt!r}; this version folds "
+                    f"{list(SUPPORTED_LOG_FORMATS)}"
+                )
             self.run_info = e.payload
+        elif t == EventType.RUN_RESUMED:
+            self._on_run_resumed(e)
         else:
             if self.run_info is None:
                 raise GraphError(f"{t} before RUN_STARTED")
@@ -496,11 +603,11 @@ class Graph:
         if gen != expected:
             raise GraphError(f"{node_id}: generation {gen} violates the SSA rule (expected {expected})")
         join = p.get("join")
+        jrec = None
         if join is not None:
             jrec = self.joins.get(key)
             if jrec is None or jrec.node_id is not None:
                 raise GraphError(f"{node_id}: materializes an undeclared or already materialized join")
-            jrec.node_id = node_id
         elif key in self.joins:
             raise GraphError(f"key {key!r} is reserved by a declared join")
         params = p.get("params", {})
@@ -509,6 +616,24 @@ class Graph:
         afi = p.get("allow_failed_inputs", False)
         if type(afi) is not bool:
             raise GraphError(f"{node_id}: allow_failed_inputs must be a bool")
+        address = p.get("address")
+        if join is not None:
+            declared = self.joins[key].address
+            same = (address is None and declared is None) or (
+                address is not None
+                and declared is not None
+                and _address_text(address, node_id) == _address_text(declared, node_id)
+            )
+            if not same:
+                raise GraphError(f"{node_id}: address differs from the address its join declared")
+            if address is not None:
+                self._addresses[_address_text(address, node_id)] = node_id
+        elif address is not None:
+            text = _address_text(address, node_id)
+            if text in self._addresses:
+                owner = self._addresses[text] or "a pending join"
+                raise WriteOnceError(f"{node_id}: address {text} is already used by {owner}")
+            self._addresses[text] = node_id
         rec = NodeRecord(
             id=node_id,
             key=key,
@@ -519,8 +644,11 @@ class Graph:
             allow_failed_inputs=afi,
             creator=creator,
             join=join,
+            address=address,
         )
         self.nodes[node_id] = rec
+        if jrec is not None:
+            jrec.node_id = node_id
         self._order_keys[node_id] = (gen, self.natural_key(node_id))
         self._open.add(node_id)
         self._dirty.add(node_id)
@@ -546,6 +674,13 @@ class Graph:
         join_keys = _tuple_of_str(p.get("join_keys", ()), "join_keys")
         if not join_keys or key in join_keys:
             raise GraphError(f"join {key!r}: invalid join_keys {join_keys}")
+        address = p.get("address")
+        if address is not None:
+            text = _address_text(address, f"join {key!r}")
+            if text in self._addresses:
+                owner = self._addresses[text] or "a pending join"
+                raise WriteOnceError(f"join {key!r}: address {text} is already used by {owner}")
+            self._addresses[text] = None
         self.joins[key] = JoinRecord(
             key=key,
             kind=_check_kind(p.get("kind")),
@@ -553,6 +688,7 @@ class Graph:
             params=p.get("params", {}),
             allow_failed_inputs=bool(p.get("allow_failed_inputs", False)),
             creator=creator,
+            address=address,
         )
 
     def _on_node_started(self, e: Event) -> None:
@@ -656,6 +792,14 @@ class Graph:
         cost = p.get("cost", 0.0)
         if type(cost) not in (int, float) or cost < 0:
             raise GraphError(f"{rec.id}: invalid activity cost {cost!r}")
+        effect = p.get("effect")
+        if effect is not None and (not isinstance(effect, str) or effect not in EFFECTS):
+            raise GraphError(f"{rec.id}: unknown activity effect {effect!r}")
+        source_cost = p.get("source_cost") if origin == "pinned" else None
+        if source_cost is not None:
+            if type(source_cost) not in (int, float) or not source_cost >= 0:
+                raise GraphError(f"{rec.id}: invalid pinned source_cost {source_cost!r}")
+            source_cost = float(source_cost)
         return ActivityRecord(
             key=key,
             kind=kind,
@@ -666,6 +810,9 @@ class Graph:
             origin=origin,
             source_run_id=p.get("origin_run_id") if origin == "pinned" else None,
             attempt=p.get("attempt"),
+            effect=effect,
+            numerics=p.get("numerics"),
+            source_cost=source_cost,
         )
 
     def _on_activity_recorded(self, e: Event) -> None:
@@ -705,12 +852,73 @@ class Graph:
             raise WriteOnceError(f"{rec.id}: activity {act.key[:16]} pinned twice")
         store[act.key] = act
         rec.pinned_activities += 1
+        if act.source_cost is not None:
+            rec.pinned_source_cost += act.source_cost
+
+    def _on_intervention_bound(self, e: Event) -> None:
+        rec = self._node(e.node_id)
+        p = e.payload
+        op = p.get("op")
+        if not isinstance(op, str) or not op:
+            raise GraphError(f"{rec.id}: INTERVENTION_BOUND needs a non-empty str 'op'")
+        target = p.get("target")
+        if type(target) is not int or target < 0:
+            raise GraphError(f"{rec.id}: INTERVENTION_BOUND needs an int 'target' >= 0")
+        rec.interventions.append(p)
+
+    def _on_run_resumed(self, e: Event) -> None:
+        if self.run_info is None:
+            raise GraphError("RUN_RESUMED before RUN_STARTED")
+        if self.completion is not None:
+            raise GraphError("RUN_RESUMED after RUN_COMPLETED")
+        if self.aborted is not None:
+            error = self.aborted.get("error") if isinstance(self.aborted, dict) else None
+            reason = error.get("reason") if isinstance(error, dict) else None
+            if reason != "interrupted":
+                raise GraphError(
+                    f"RUN_RESUMED after an abort with reason {reason!r} (only 'interrupted' runs resume)"
+                )
+            self.aborted = None
+        self.resumes += 1
 
     def _on_run_completed(self, e: Event) -> None:
         self.completion = e.payload
 
     def _on_run_aborted(self, e: Event) -> None:
         self.aborted = e.payload
+
+    # ------------------------------------------------------------------ format, addresses
+    @property
+    def log_format(self) -> str | None:
+        """The ``format`` declared in ``RUN_STARTED`` (``None`` before the start event or
+        when the payload declares none)."""
+        if not isinstance(self.run_info, dict):
+            return None
+        return self.run_info.get("format")
+
+    def by_address(self, address: Any) -> str | None:
+        """Return the id of the node created with ``address``, or ``None`` (no such node
+        yet, including an address reserved by a join that has not materialized).
+
+        ``address`` is compared by canonical bytes; raises
+        :class:`~jepadag.canonical.SerializationError` if it is not canonical.
+        """
+        if address is None:
+            return None
+        return self._addresses.get(dumps_tree(to_canonical(address)))
+
+    def address_of(self, node_id: str) -> Any:
+        """Return a copy of the node's declared address, or ``None``."""
+        return copy.deepcopy(self._node(node_id).address)
+
+    def interventions(self) -> dict[str, list[dict]]:
+        """Return ``{node_id: [INTERVENTION_BOUND payload, ...]}`` (copies; dispatch order
+        of nodes, event order within a node; nodes without records omitted)."""
+        return {
+            n: copy.deepcopy(self.nodes[n].interventions)
+            for n in self._order(self.nodes)
+            if self.nodes[n].interventions
+        }
 
     # ------------------------------------------------------------------ ordering
     def natural_key(self, node_id: str) -> tuple:
@@ -958,10 +1166,12 @@ class Graph:
         """Resolve a batch of specs against the current graph without mutating it.
 
         Returns ``[(event_type, node_id, payload), ...]`` -- ``NODE_CREATED`` events in a
-        valid dependency order followed by ``JOIN_DECLARED`` events -- ready to be logged.
-        Raises :class:`GraphError` for unknown inputs, duplicate keys, keys reserved by
-        joins, id collisions (:class:`WriteOnceError`) and cyclic sibling references
-        (:class:`CycleError`).
+        valid dependency order followed by ``JOIN_DECLARED`` events -- ready to be logged
+        (payloads carry ``"address"`` only for specs that declare one).
+        Raises :class:`GraphError` for unknown inputs, duplicate keys (the message names
+        only the duplicated keys), keys reserved by joins, id collisions and addresses
+        already in use or repeated in the batch (:class:`WriteOnceError`), and cyclic
+        sibling references (:class:`CycleError`).
         """
         if creator is not None:
             self._node(creator)
@@ -971,7 +1181,21 @@ class Graph:
             raise GraphError("a batch may only contain NodeSpec and JoinSpec objects")
         keys = [s.key for s in specs]
         if len(set(keys)) != len(keys):
-            raise GraphError(f"duplicate keys in one batch: {sorted(keys)}")
+            dup = sorted({k for k in keys if keys.count(k) > 1}, key=lambda k: (natural_sort_key(k), k))
+            raise GraphError(f"duplicate keys in one batch: {dup}")
+        seen_addresses: dict[str, str] = {}
+        for s in specs:
+            if s.address is None:
+                continue
+            text = _address_text(s.address, s.key)
+            if text in seen_addresses:
+                raise WriteOnceError(
+                    f"address {text} is declared by both {seen_addresses[text]!r} and {s.key!r}"
+                )
+            if text in self._addresses:
+                owner = self._addresses[text] or "a pending join"
+                raise WriteOnceError(f"{s.key}: address {text} is already used by {owner}")
+            seen_addresses[text] = s.key
         sibling = {s.key for s in nodes}
         pending_join_keys = {j.key for j in self.joins.values() if j.node_id is None}
         for s in nodes:
@@ -1035,22 +1259,19 @@ class Graph:
                     raise WriteOnceError(f"node {node_id} already exists")
                 placed[spec.key] = (node_id, gen)
                 planned_gen[node_id] = gen
-                actions.append(
-                    (
-                        EventType.NODE_CREATED,
-                        node_id,
-                        {
-                            "key": spec.key,
-                            "kind": spec.kind,
-                            "generation": gen,
-                            "inputs": parents,
-                            "params": as_tree(dict(spec.params)),
-                            "allow_failed_inputs": spec.allow_failed_inputs,
-                            "creator": creator,
-                            "join": None,
-                        },
-                    )
-                )
+                payload = {
+                    "key": spec.key,
+                    "kind": spec.kind,
+                    "generation": gen,
+                    "inputs": parents,
+                    "params": as_tree(dict(spec.params)),
+                    "allow_failed_inputs": spec.allow_failed_inputs,
+                    "creator": creator,
+                    "join": None,
+                }
+                if spec.address is not None:
+                    payload["address"] = as_tree(spec.address)
+                actions.append((EventType.NODE_CREATED, node_id, payload))
                 todo.remove(spec)
                 progressed = True
             if not progressed:
@@ -1059,20 +1280,17 @@ class Graph:
                     f"{[s.key for s in todo]} (use explicit ids for older generations)"
                 )
         for j in joins:
-            actions.append(
-                (
-                    EventType.JOIN_DECLARED,
-                    creator,
-                    {
-                        "key": j.key,
-                        "kind": j.kind,
-                        "join_keys": list(j.join_keys),
-                        "params": as_tree(dict(j.params)),
-                        "allow_failed_inputs": j.allow_failed_inputs,
-                        "creator": creator,
-                    },
-                )
-            )
+            payload = {
+                "key": j.key,
+                "kind": j.kind,
+                "join_keys": list(j.join_keys),
+                "params": as_tree(dict(j.params)),
+                "allow_failed_inputs": j.allow_failed_inputs,
+                "creator": creator,
+            }
+            if j.address is not None:
+                payload["address"] = as_tree(j.address)
+            actions.append((EventType.JOIN_DECLARED, creator, payload))
         return actions
 
     def materializable_joins(self) -> list[JoinRecord]:
@@ -1101,20 +1319,19 @@ class Graph:
         node_id = make_id(join.key, gen)
         if node_id in self.nodes:
             raise WriteOnceError(f"node {node_id} already exists")
-        return (
-            EventType.NODE_CREATED,
-            node_id,
-            {
-                "key": join.key,
-                "kind": join.kind,
-                "generation": gen,
-                "inputs": present,
-                "params": join.params,
-                "allow_failed_inputs": join.allow_failed_inputs,
-                "creator": join.creator,
-                "join": {"keys": list(join.join_keys), "missing": missing},
-            },
-        )
+        payload = {
+            "key": join.key,
+            "kind": join.kind,
+            "generation": gen,
+            "inputs": present,
+            "params": join.params,
+            "allow_failed_inputs": join.allow_failed_inputs,
+            "creator": join.creator,
+            "join": {"keys": list(join.join_keys), "missing": missing},
+        }
+        if join.address is not None:
+            payload["address"] = copy.deepcopy(join.address)
+        return (EventType.NODE_CREATED, node_id, payload)
 
     # ------------------------------------------------------------------ results
     @property
@@ -1146,12 +1363,37 @@ class Graph:
             return self._node(node_id).cost
         return sum(self.nodes[n].cost for n in self._order(self.nodes))
 
+    def world_cost(self, node_id: str | None = None) -> float:
+        """Return what the activities of one node, or of the whole run, cost where they
+        were executed: the billed cost of fresh activities plus the ``source_cost``
+        declared by ``ACTIVITY_PINNED`` events.
+
+        For a run without pins this equals :meth:`billed_cost`.  For a counterfactual it
+        is the cost of producing that world from scratch *as far as the pins declare it*:
+        a pin without ``source_cost`` contributes 0, and the value is whatever the writer
+        of the pin recorded (it is not re-derived from the source run).  One unit-less
+        float; replays are never counted.
+        """
+        if node_id is not None:
+            rec = self._node(node_id)
+            return rec.cost + rec.pinned_source_cost
+        return sum(
+            self.nodes[n].cost + self.nodes[n].pinned_source_cost for n in self._order(self.nodes)
+        )
+
     # ------------------------------------------------------------------ hashes (J5)
     def structural_hash(self) -> str:
         """SHA-256 over every node's identity, wiring, params, state, attempt counts and
-        execution seed, and every join declaration (run-level status/terminal excluded)."""
-        nodes = [
-            [
+        execution seed, and every join declaration (run-level status/terminal excluded).
+
+        A node's address and bound interventions, a join's address and the number of
+        ``RUN_RESUMED`` events are covered when present; a graph with none of them hashes
+        as it did before those fields existed.
+        """
+        nodes = []
+        for n in self._order(self.nodes):
+            r = self.nodes[n]
+            row = [
                 n,
                 r.kind,
                 r.generation,
@@ -1166,10 +1408,19 @@ class Graph:
                 list(r.added),
                 r.seed,
             ]
-            for n, r in ((i, self.nodes[i]) for i in self._order(self.nodes))
-        ]
+            extra = {}
+            if r.address is not None:
+                extra["address"] = r.address
+            if r.interventions:
+                extra["interventions"] = r.interventions
+            if extra:
+                row.append(extra)
+            nodes.append(row)
         joins = [j.tree() for j in sorted(self.joins.values(), key=lambda j: (natural_sort_key(j.key), j.key))]
-        return tree_sha256({"nodes": nodes, "joins": joins})
+        tree = {"nodes": nodes, "joins": joins}
+        if self.resumes:
+            tree["resumes"] = self.resumes
+        return tree_sha256(tree)
 
     def output_hash(self) -> str:
         """SHA-256 over every node's canonical output, error, settlement origin (and copied
@@ -1182,7 +1433,28 @@ class Graph:
 
     def activity_hash(self) -> str:
         """SHA-256 over every node's activity records (key, kind, request, result,
-        fingerprint, cost, origin) and its fresh/replayed/pinned counters."""
+        fingerprint, cost, origin, source run) and its fresh/replayed/pinned counters.
+
+        An activity's ``effect`` and ``numerics`` are covered when set.  A pin's
+        ``source_cost`` is covered when set, except in a run that declares format
+        ``jepadag.log/1`` (those runs declared their hashes without it; the event chain
+        still covers the field).
+        """
+        with_source_cost = self.log_format != "jepadag.log/1"
+
+        def row(a: ActivityRecord) -> list:
+            out = [a.key, a.kind, a.request, a.result, a.fingerprint, a.cost, a.origin, a.source_run_id]
+            extra: dict[str, Any] = {}
+            if a.effect is not None:
+                extra["effect"] = a.effect
+            if a.numerics is not None:
+                extra["numerics"] = a.numerics
+            if with_source_cost and a.source_cost is not None:
+                extra["source_cost"] = a.source_cost
+            if extra:
+                out.append(extra)
+            return out
+
         rows = []
         for n in self._order(self.nodes):
             r = self.nodes[n]
@@ -1190,10 +1462,7 @@ class Graph:
             rows.append(
                 [
                     n,
-                    [
-                        [a.key, a.kind, a.request, a.result, a.fingerprint, a.cost, a.origin, a.source_run_id]
-                        for a in (acts[k] for k in sorted(acts))
-                    ],
+                    [row(a) for a in (acts[k] for k in sorted(acts))],
                     r.fresh_calls,
                     r.replayed_calls,
                     r.pinned_activities,

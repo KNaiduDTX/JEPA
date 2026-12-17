@@ -314,3 +314,113 @@ __all__ = [
     "node_flip_rate",
     "terminal_outcome",
 ]
+
+# -- core fold extensions (log format 2): appended exports ---------------------------------
+from ._version import SUPPORTED_LOG_FORMATS  # noqa: E402
+from .activities import EFFECTS, NON_REEXECUTABLE_EFFECTS, EffectRefused  # noqa: E402
+from .determinism import invariance_probe, rng_for_address, seed_for_address  # noqa: E402
+from .graph import FormatError  # noqa: E402
+
+__all__ += [
+    "SUPPORTED_LOG_FORMATS",
+    "EFFECTS",
+    "NON_REEXECUTABLE_EFFECTS",
+    "EffectRefused",
+    "invariance_probe",
+    "rng_for_address",
+    "seed_for_address",
+    "FormatError",
+]
+
+# -- runner: intervention targets and fail-closed application (appended exports) -----------
+from .runner import (  # noqa: E402
+    ExpansionDropped,
+    InterventionAddressMismatch,
+    Target,
+    UnappliedIntervention,
+)
+
+__all__ += [
+    "ExpansionDropped",
+    "InterventionAddressMismatch",
+    "Target",
+    "UnappliedIntervention",
+]
+
+# -- pure layer: selector code identity, threshold selectors, estimators (appended exports) -
+from .attribution import (  # noqa: E402
+    ShapleyEstimate,
+    banzhaf,
+    group_game,
+    interaction_index,
+    owen,
+    selection_closed_form,
+    selection_value_game,
+    shapley_estimate,
+)
+from .audit import S2_FAILURE_KINDS, classify_s2_failure  # noqa: E402
+from .selectors import (  # noqa: E402
+    ANCHOR_BY,
+    FALLBACKS,
+    ON_MISSING_ANCHOR,
+    Abstained,
+    Abstention,
+    FirstAccept,
+    MissingAnchor,
+    ThresholdAccept,
+    selector_code_digest,
+)
+
+__all__ += [
+    "ShapleyEstimate",
+    "banzhaf",
+    "group_game",
+    "interaction_index",
+    "owen",
+    "selection_closed_form",
+    "selection_value_game",
+    "shapley_estimate",
+    "S2_FAILURE_KINDS",
+    "classify_s2_failure",
+    "ANCHOR_BY",
+    "FALLBACKS",
+    "ON_MISSING_ANCHOR",
+    "Abstained",
+    "Abstention",
+    "FirstAccept",
+    "MissingAnchor",
+    "ThresholdAccept",
+    "selector_code_digest",
+]
+
+from .hybrid import (  # noqa: E402
+    SAMPLING_MODES,
+    FallbackAbstained,
+    NonSeparableGame,
+    SeparabilityReport,
+    TooManyPlayers,
+    UnseparableVerifier,
+    budget_curve,
+    value_field,
+)
+
+__all__ += [
+    "SAMPLING_MODES",
+    "FallbackAbstained",
+    "NonSeparableGame",
+    "SeparabilityReport",
+    "TooManyPlayers",
+    "UnseparableVerifier",
+    "budget_curve",
+    "value_field",
+]
+
+# Variance reports with intervals (WP5).  jepadag.games and jepadag.lifecycle are imported
+# explicitly (``from jepadag.games import CounterfactualGame``), not from here.
+from .variance import VarianceReport, flip_rate_interval, node_variance  # noqa: E402
+
+__all__ += [
+    "VarianceReport",
+    "flip_rate_interval",
+    "node_variance",
+]

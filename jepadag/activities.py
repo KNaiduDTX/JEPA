@@ -3,7 +3,7 @@
 An *activity* is one nondeterministic or costly sub-step of an executor: a model call, a
 retrieval, a world-model rollout.  Executors never perform such steps directly; they call
 
-    ctx.record(kind, request, fn, *, fingerprint=None, cost=0.0)
+    ctx.record(kind, request, fn, *, fingerprint=None, cost=0.0, effect=None, numerics=None)
 
 and receive the step's result.  The contract:
 
@@ -24,6 +24,35 @@ and receive the step's result.  The contract:
 * **Sealed stores.**  A counterfactual re-executes non-descendant nodes against a *sealed*
   store: any request that is not pinned raises :class:`UnpinnedActivityError` instead of
   calling out.
+* **Effect declaration.**  ``effect`` is one of :data:`EFFECTS` -- ``"pure"``,
+  ``"deterministic"``, ``"stochastic"``, ``"stateful"`` (reads or writes state outside the
+  request), ``"actuating"`` (acts on the world), ``"irreproducible"`` (a human, a robot, a
+  hosted model that may have changed) -- or ``None`` (undeclared).  It is a *declaration*
+  by the executor or by the context's ``default_effects`` table (per activity kind); this
+  module does not check that it is true.  It is logged on the activity and covered by the
+  activity hash, and it is **not** part of the content address.
+  :data:`NON_REEXECUTABLE_EFFECTS` names the effects whose re-execution is not a fresh
+  draw of the same thing.
+* **Guard.**  A context built with ``guard=`` calls ``guard(activity_kind, effect,
+  node_id)`` on every *miss*, before ``fn`` runs and never on a replay.  The guard may
+  raise :class:`EffectRefused`; the context then also stores the exception on
+  ``ctx.refused``, so whoever built the context can fail closed even if the executor
+  catches the exception.  This module provides the hook only; which effects are refused
+  when is the guard's policy.
+* **Numerics profile.**  ``numerics`` is a canonical value describing how the result was
+  computed (threads, device, kernel, batch composition).  It is logged on the activity and
+  covered by the activity hash, and it is **not** part of the content address, so a pin
+  is found by identity (kind, request, fingerprint) whatever numerics produced it.
+  Nothing in this module compares numerics profiles.
+* **Write-through.**  A context built with ``sink=`` hands each ``ACTIVITY_RECORDED`` /
+  ``ACTIVITY_REPLAYED`` event to ``sink(type, payload)`` before :meth:`Context.record`
+  returns the result to the executor, instead of buffering it in ``ctx.events``.  An
+  activity whose result the executor has seen has therefore already been handed to the
+  sink, whatever interrupts the executor afterwards.  Durability is the sink's business
+  (this module does not fsync).  If ``fn`` itself has completed a side effect and the
+  process dies before the sink call returns, nothing is recorded: the hook narrows that
+  window to one activity, it does not close it.  Without ``sink`` events are buffered in
+  ``ctx.events`` exactly as before; the event order is the same either way.
 
 :class:`Context` also exposes the node's ``inputs`` (``{input_node_id: output_dict}``, in
 declared order), ``params``, ``attempt``, ``run_seed`` and :meth:`Context.rng`.  Nodes that
@@ -40,7 +69,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .canonical import as_tree, decode, dumps_tree, to_canonical, tree_sha256
-from .determinism import rng_for
+from .determinism import rng_for, rng_for_address
 from .log import EventType
 
 __all__ = [
@@ -54,11 +83,30 @@ __all__ = [
     "ActivityError",
     "ActivityConflict",
     "UnpinnedActivityError",
+    "EFFECTS",
+    "NON_REEXECUTABLE_EFFECTS",
+    "EffectRefused",
     "Context",
 ]
 
 #: Marker key of a failed-input record.  Executor outputs may not contain it at top level.
 FAILED_INPUT_KEY = "__jepadag_failed_input__"
+
+
+#: Every effect an activity may declare (``None`` means undeclared).
+EFFECTS = ("pure", "deterministic", "stochastic", "stateful", "actuating", "irreproducible")
+
+#: Effects whose re-execution is not a fresh draw of the same activity: it reads or
+#: mutates outside state, acts on the world, or cannot be reproduced at all.
+NON_REEXECUTABLE_EFFECTS = frozenset({"stateful", "actuating", "irreproducible"})
+
+
+def _check_effect(effect: Any, what: str = "effect") -> str | None:
+    if effect is None:
+        return None
+    if not isinstance(effect, str) or effect not in EFFECTS:
+        raise ValueError(f"{what} must be None or one of {EFFECTS}, got {effect!r}")
+    return effect
 
 
 def failed_input_record(
@@ -132,12 +180,34 @@ class UnpinnedActivityError(ActivityError):
         self.key = key
 
 
+class EffectRefused(ActivityError):
+    """A guard refused to execute an activity because of its declared effect.
+
+    Raised by the ``guard`` of a :class:`Context` on a miss, before the activity function
+    runs.  ``node_id``, ``kind`` (the activity kind) and ``effect`` say what was refused.
+    """
+
+    def __init__(self, node_id: str, kind: str, effect: str | None, message: str | None = None) -> None:
+        super().__init__(
+            message
+            or f"node {node_id!r}: activity kind={kind!r} with effect {effect!r} may not be executed here"
+        )
+        self.node_id = node_id
+        self.kind = kind
+        self.effect = effect
+
+
 @dataclass(frozen=True)
 class ActivityRecord:
     """One recorded (or pinned) activity.  ``request``/``result``/``fingerprint`` are trees.
 
     ``cost`` is the cost billed when the activity was freshly executed; ``origin`` is
     ``"recorded"`` (executed in this run) or ``"pinned"`` (imported from ``source_run_id``).
+    ``effect`` is the declared effect (one of :data:`EFFECTS`) or ``None``; ``numerics`` is
+    the declared numerics profile (a tree) or ``None``; neither is part of ``key``.
+    ``source_cost`` is, for a pinned record, the ``source_cost`` its pin event declares
+    (what the activity cost where it was executed, as written by whoever pinned it), else
+    ``None``.
     """
 
     key: str
@@ -149,10 +219,17 @@ class ActivityRecord:
     origin: str
     source_run_id: str | None = None
     attempt: int | None = None
+    effect: str | None = None
+    numerics: Any = None
+    source_cost: float | None = None
 
     def recorded_payload(self) -> dict:
-        """Return the ``ACTIVITY_RECORDED`` event payload for this record."""
-        return {
+        """Return the ``ACTIVITY_RECORDED`` event payload for this record.
+
+        ``effect`` and ``numerics`` appear only when set, so a record without them has
+        the same payload bytes as one written before those fields existed.
+        """
+        payload = {
             "key": self.key,
             "kind": self.kind,
             "request": as_tree(self.request),
@@ -161,6 +238,11 @@ class ActivityRecord:
             "cost": self.cost,
             "attempt": self.attempt,
         }
+        if self.effect is not None:
+            payload["effect"] = self.effect
+        if self.numerics is not None:
+            payload["numerics"] = as_tree(self.numerics)
+        return payload
 
     def same_content(self, other: "ActivityRecord") -> bool:
         """Return True iff key, kind, request, result and fingerprint are byte-identical."""
@@ -229,7 +311,17 @@ class Context:
       ``run_id``, ``node_id``, ``key``, ``kind``, ``generation``, ``attempt`` (1-based),
       ``run_seed``, ``params`` (decoded copy of the node params), ``inputs``
       (``{input_node_id: output_dict}`` in declared order; decoded copies; failed-input
-      records for unsettled inputs of ``allow_failed_inputs`` nodes).
+      records for unsettled inputs of ``allow_failed_inputs`` nodes), ``address`` (the
+      node's declared logical address, or ``None``).
+
+    Keyword-only construction options (all default to "off", which is the behaviour of a
+    context built without them): ``default_effects`` -- ``{activity_kind: effect}`` applied
+    when :meth:`record` is called without ``effect``; ``guard`` -- ``guard(activity_kind,
+    effect, node_id)``, called on each miss before the activity function; ``sink`` --
+    ``sink(event_type, payload)``, receives each activity event before :meth:`record`
+    returns (write-through) instead of ``events``; ``address`` -- the node's address.
+    After a guard raised :class:`EffectRefused`, ``refused`` holds that exception; after
+    the sink raised, ``sink_error`` holds what it raised.  Both are ``None`` otherwise.
 
     Executors must be functions of ``inputs``, ``params``, activity results and
     :meth:`rng` streams only.  Hidden state (globals, wall clock, mutable executor fields)
@@ -249,7 +341,28 @@ class Context:
         run_seed: Any,
         attempt: int,
         store: ActivityStore | None = None,
+        default_effects: Mapping[str, str] | None = None,
+        guard: Callable[[str, str | None, str], None] | None = None,
+        sink: Callable[[str, dict], None] | None = None,
+        address: Any = None,
     ) -> None:
+        if guard is not None and not callable(guard):
+            raise TypeError("guard must be callable")
+        if sink is not None and not callable(sink):
+            raise TypeError("sink must be callable")
+        effects: dict[str, str] = {}
+        for act_kind, effect in dict(default_effects or {}).items():
+            if not isinstance(act_kind, str) or not act_kind:
+                raise ValueError("default_effects keys must be non-empty activity kinds")
+            if effect is None:
+                raise ValueError(f"default_effects[{act_kind!r}] must be one of {EFFECTS}")
+            effects[act_kind] = _check_effect(effect, f"default_effects[{act_kind!r}]")  # type: ignore[assignment]
+        self.default_effects = effects
+        self.guard = guard
+        self.sink = sink
+        self.address = None if address is None else to_canonical(address)
+        self.refused: EffectRefused | None = None
+        self.sink_error: BaseException | None = None
         self.run_id = run_id
         self.node_id = node_id
         self.key = key
@@ -273,6 +386,8 @@ class Context:
         *,
         fingerprint: Any = None,
         cost: float = 0.0,
+        effect: str | None = None,
+        numerics: Any = None,
     ) -> Any:
         """Run (or replay) one activity and return its replay-exact result.
 
@@ -283,33 +398,49 @@ class Context:
         nothing is recorded (a retry calls ``fn`` again).  A non-canonical result raises
         :class:`~jepadag.canonical.SerializationError`.  On a sealed store a miss raises
         :class:`UnpinnedActivityError`.
+
+        ``effect`` (one of :data:`EFFECTS`, or ``None`` to use ``default_effects[kind]``
+        if the context has one) and ``numerics`` (a canonical value) are recorded on a
+        fresh activity; neither enters the content address, so the same request replays
+        the same record whatever is declared on the replaying call (a replay logs the
+        stored record, not the new declaration).  Order on a miss: sealed-store check,
+        then the context's ``guard`` (which may raise :class:`EffectRefused`), then
+        ``fn``.  With a ``sink`` the event is delivered before this method returns.
         """
         if not isinstance(kind, str) or not kind:
             raise ValueError("activity kind must be a non-empty str")
         if not callable(fn):
             raise TypeError("activity fn must be callable")
         billed = _check_cost(cost)
+        declared = _check_effect(effect)
+        if declared is None:
+            declared = self.default_effects.get(kind)
         request_tree = to_canonical(request)
         fingerprint_tree = None if fingerprint is None else to_canonical(fingerprint)
+        numerics_tree = None if numerics is None else to_canonical(numerics)
         key = activity_key_tree(kind, request_tree, fingerprint_tree)
         known = self.store.get(key)
         if known is not None:
-            self.events.append(
-                (
-                    EventType.ACTIVITY_REPLAYED,
-                    {
-                        "key": key,
-                        "kind": kind,
-                        "origin": known.origin,
-                        "cost": 0.0,
-                        "attempt": self.attempt,
-                    },
-                )
+            self._emit(
+                EventType.ACTIVITY_REPLAYED,
+                {
+                    "key": key,
+                    "kind": kind,
+                    "origin": known.origin,
+                    "cost": 0.0,
+                    "attempt": self.attempt,
+                },
             )
             self.replayed_calls += 1
             return decode(known.result)
         if self.store.sealed:
             raise UnpinnedActivityError(self.node_id, kind, key)
+        if self.guard is not None:
+            try:
+                self.guard(kind, declared, self.node_id)
+            except EffectRefused as exc:
+                self.refused = exc
+                raise
         result_tree = to_canonical(fn())
         record = ActivityRecord(
             key=key,
@@ -321,20 +452,48 @@ class Context:
             origin="recorded",
             source_run_id=None,
             attempt=self.attempt,
+            effect=declared,
+            numerics=numerics_tree,
         )
         self.store.put(record)
-        self.events.append((EventType.ACTIVITY_RECORDED, record.recorded_payload()))
+        self._emit(EventType.ACTIVITY_RECORDED, record.recorded_payload())
         self.fresh_calls += 1
         return decode(result_tree)
 
-    # ------------------------------------------------------------------ randomness
-    def rng(self, material: Any = None) -> random.Random:
-        """Return a fresh ``random.Random`` keyed by ``sha256(run_seed, node_id, material)``.
+    def _emit(self, type: str, payload: dict) -> None:
+        """Hand one activity event to the sink (write-through) or buffer it in ``events``."""
+        if self.sink is None:
+            self.events.append((type, payload))
+            return
+        try:
+            self.sink(type, payload)
+        except BaseException as exc:
+            self.sink_error = exc
+            raise
 
-        Use distinct ``material`` for independent streams; the same material always gives
-        the same stream (also across retries, replays and counterfactual pins).
+    # ------------------------------------------------------------------ randomness
+    def rng(self, material: Any = None, *, address: Any = None) -> random.Random:
+        """Return a fresh ``random.Random`` for this node.
+
+        Default (``address=None``): keyed by ``sha256(run_seed, node_id, material)``.  Use
+        distinct ``material`` for independent streams; the same material always gives the
+        same stream (also across retries, replays and counterfactual pins).
+
+        ``address=<canonical value>`` keys the stream by that logical address instead of
+        the node id (:func:`~jepadag.determinism.rng_for_address`); ``address=True`` uses
+        the node's own declared address (``ctx.address``) and raises ``ValueError`` when
+        the node has none.  An address-keyed stream depends only on ``(run_seed, address,
+        material)``: the same triple gives the same stream wherever and at whatever
+        generation the node is created.  It never equals a node-id-keyed stream.  (The
+        literal value ``True`` cannot be used as an explicit address.)
         """
-        return rng_for(self.run_seed, self.node_id, material)
+        if address is None:
+            return rng_for(self.run_seed, self.node_id, material)
+        if address is True:
+            if self.address is None:
+                raise ValueError(f"node {self.node_id!r} has no declared address")
+            address = self.address
+        return rng_for_address(self.run_seed, address, material)
 
     # ------------------------------------------------------------------ inputs
     def completed_inputs(self) -> dict[str, Any]:
@@ -367,7 +526,8 @@ class Context:
         defaults to the seed in the run's ``RUN_STARTED`` event; ``attempt`` defaults to the
         attempt the node last ran as (its settled attempt, so executors that key requests by
         ``ctx.attempt`` replay what they logged), or 1 if it never ran.  Requires
-        ``graph.inputs_of`` (see :class:`jepadag.graph.Graph`).
+        ``graph.inputs_of`` (see :class:`jepadag.graph.Graph`).  ``ctx.address`` is the
+        node's logged address, if any.
         """
         rec = graph.nodes[node_id]
         seed = run_seed
@@ -388,4 +548,5 @@ class Context:
             run_seed=seed,
             attempt=attempt,
             store=store,
+            address=getattr(rec, "address", None),
         )

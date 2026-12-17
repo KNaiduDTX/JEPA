@@ -8,7 +8,10 @@ that records why it was chosen.  Every selector here has
 * ``params``    -- a flat dict of JSON primitives (the declared tie-break included);
 * ``identity``  -- ``sha256(canonical({"name", "params", "version"}))`` (hex), so a logged
   phi decision can be re-evaluated later only by the *same* policy (see
-  :class:`SelectorRegistry`);
+  :class:`SelectorRegistry`).  The identity covers the selector's *code* only for types
+  that opt in (class attributes ``type_version`` and/or ``code_identity``, see
+  :class:`Selector`); for every other type, built-ins included, it covers name, params
+  and the module-wide :data:`VERSION` and nothing else;
 * ``tie_break`` -- an explicit, declared rule: ``"lowest_order"`` (default) or
   ``"highest_order"``.
 
@@ -31,6 +34,7 @@ hashing is implemented locally (canonical JSON: ``sort_keys``, compact separator
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -48,15 +52,19 @@ __all__ = [
     "EmptyCandidates",
     "UnknownSelector",
     "SelectorIdentityMismatch",
+    "Abstained",
+    "MissingAnchor",
     "natural_key",
     "canonical_json",
     "sha256_of",
     "selector_identity",
+    "selector_code_digest",
     "register_normalizer",
     "get_normalizer",
     "normalizer_names",
     "Candidate",
     "Selection",
+    "Abstention",
     "order_candidates",
     "candidates_from_outputs",
     "Selector",
@@ -66,6 +74,11 @@ __all__ = [
     "EnergyAnchored",
     "EnergyWeightedVote",
     "GreedyAnchored",
+    "ThresholdAccept",
+    "FirstAccept",
+    "ANCHOR_BY",
+    "ON_MISSING_ANCHOR",
+    "FALLBACKS",
     "SELECTOR_TYPES",
     "register_selector_type",
     "selector_from_spec",
@@ -78,6 +91,15 @@ VERSION = "1"
 
 #: The declared tie-break rules every selector supports.
 TIE_BREAKS = ("lowest_order", "highest_order")
+
+#: How an anchored selector recognizes its anchor (see :class:`EnergyAnchored`).
+ANCHOR_BY = ("flag", "content")
+
+#: What an anchored selector does when no candidate is flagged as the anchor.
+ON_MISSING_ANCHOR = ("first", "fail")
+
+#: What a threshold selector does when no candidate is acceptable.
+FALLBACKS = ("argmin", "anchor", "abstain")
 
 
 # --------------------------------------------------------------------------- errors
@@ -103,6 +125,25 @@ class UnknownSelector(SelectorError):
 class SelectorIdentityMismatch(SelectorError):
     """A logged selector identity, name, params or version disagrees with the selector
     that would be used to re-evaluate it; re-evaluation is refused."""
+
+
+class MissingAnchor(SelectorError):
+    """An anchored policy that requires a flagged anchor (``on_missing_anchor="fail"``, or
+    the ``"anchor"`` fallback of a threshold selector) found no flagged candidate."""
+
+
+class Abstained(SelectorError):
+    """A selector declined to choose: its declared fallback is ``"abstain"`` and no
+    candidate is acceptable.  This is a declared outcome of the policy, not a malformed
+    input; it is an exception only because :meth:`Selector.select` promises one candidate.
+    ``reason`` is a short machine-readable string and ``basis`` the full JSON-safe basis
+    of the non-decision.  :meth:`Selector.select_or_abstain` returns the same information
+    as an :class:`Abstention` instead of raising."""
+
+    def __init__(self, reason: str, basis: Mapping[str, Any] | None = None) -> None:
+        super().__init__(f"selector abstained: {reason}")
+        self.reason = reason
+        self.basis: dict[str, Any] = dict(basis or {})
 
 
 # ------------------------------------------------------------------ canonical hashing
@@ -143,13 +184,42 @@ def sha256_of(obj: Any) -> str:
     return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
 
 
-def selector_identity(name: str, params: Mapping[str, Any], version: str = VERSION) -> str:
+def selector_identity(name: str, params: Mapping[str, Any], version: str = VERSION, *,
+                      type_version: str | None = None, code_digest: str | None = None) -> str:
     """Identity of a selector: ``sha256_of({"name": name, "params": params, "version": version})``.
 
     Two selectors share an identity iff they have the same name, canonical params (which
-    include the tie-break) and version.
+    include the tie-break) and version.  For selector types that opt in to code identity
+    (see :class:`Selector`), the keys ``"type_version"`` and/or ``"code_digest"`` are
+    added to the hashed object; a key that is ``None`` is omitted, so the identity of a
+    type that does not opt in is exactly the three-key formula above.
     """
-    return sha256_of({"name": name, "params": dict(params), "version": version})
+    payload: dict[str, Any] = {"name": name, "params": dict(params), "version": version}
+    if type_version is not None:
+        payload["type_version"] = type_version
+    if code_digest is not None:
+        payload["code_digest"] = code_digest
+    return sha256_of(payload)
+
+
+def selector_code_digest(cls: type) -> str:
+    """Hex SHA-256 of the UTF-8 bytes of ``inspect.getsource(cls)``.
+
+    This is the text of the class statement as Python finds it in the class's source file
+    at call time.  It covers the class body only: base classes, module-level helpers the
+    class calls, registered normalizers and imported libraries are *not* covered, and a
+    source file edited on disk after import is hashed as it is on disk.  Raises
+    :class:`TypeError` when the source is unavailable (classes built with ``exec``/``type``
+    or in an interactive session, or whose module is not in ``sys.modules``).
+    """
+    if not isinstance(cls, type):
+        raise TypeError(f"selector_code_digest expects a class, got {type(cls).__name__}")
+    try:
+        source = inspect.getsource(cls)
+    except (OSError, TypeError) as exc:
+        raise TypeError(f"source of {cls.__name__} is unavailable, cannot compute a code "
+                        f"digest: {exc}") from None
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------------- normalizers
@@ -293,6 +363,21 @@ class Selection:
         return bool(self.basis["decided_by_tie"])
 
 
+@dataclass(frozen=True)
+class Abstention:
+    """The declared non-decision of a selector (returned by
+    :meth:`Selector.select_or_abstain`, carried by :class:`Abstained`).
+
+    ``reason`` is a short machine-readable string (``"no_acceptable_candidate"``).
+    ``basis`` has the common keys of a :class:`Selection` basis with ``winner`` and
+    ``selected_from`` set to ``None``, ``abstained: True``, ``reason`` and the policy's
+    own details (energies, threshold, ...).
+    """
+
+    reason: str
+    basis: dict[str, Any] = field(default_factory=dict)
+
+
 def order_candidates(candidates: Iterable[Candidate]) -> list[Candidate]:
     """Validate candidates and return them in declared ascending order.
 
@@ -383,6 +468,14 @@ class _Decision:
     details: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class _Abstain:
+    """Internal result of a policy that declines to choose: reason and extra basis."""
+
+    reason: str
+    details: dict[str, Any]
+
+
 class Selector(ABC):
     """Base class of pure phi-merge policies with identity (J6).
 
@@ -395,11 +488,34 @@ class Selector(ABC):
     ``"lowest_order"`` means: whenever the policy ranks two options equal, the one met
     first in ascending declared order wins (DYNDAG's id-sorted ``max``/``next`` rule, with
     natural instead of lexicographic order).  ``"highest_order"`` applies the same rule to
-    the reversed order.  The anchor fallback of anchored selectors (no flagged anchor)
-    is always the first candidate in ascending order; it is not a tie-break.
+    the reversed order.  The default anchor fallback of anchored selectors (no flagged
+    anchor) is the first candidate in ascending order; it is not a tie-break.
+
+    Code identity (opt-in, per type).  By default the identity is
+    ``selector_identity(name, params, VERSION)``: it does **not** cover the class's code,
+    so an edited custom class registered under the same name re-evaluates logged
+    decisions silently.  A selector type can opt in with two class attributes:
+
+    * ``type_version`` (non-empty str): a declared version of the type's semantics.  The
+      author must change it when the behaviour changes; nothing checks that they did.
+    * ``code_identity = True``: :func:`selector_code_digest` of the instance's class
+      (source text of that class statement only -- not its bases, helpers or
+      normalizers) is computed at construction; a class without retrievable source
+      cannot be constructed (:class:`TypeError`).
+
+    Each attribute that is set adds ``"type_version"`` / ``"code_digest"`` to
+    :meth:`describe`, to the selection basis and to the hashed identity, so
+    :func:`selector_from_spec` and :meth:`SelectorRegistry.resolve` refuse a logged
+    identity once the declared version or the class source differs
+    (:class:`SelectorIdentityMismatch`).  The built-in selectors do not opt in: their
+    semantics are versioned by the module-wide :data:`VERSION`.
     """
 
     name: ClassVar[str] = ""
+    #: Declared per-type semantics version folded into the identity (``None``: not used).
+    type_version: ClassVar[str | None] = None
+    #: Whether the class source digest is folded into the identity (default: no).
+    code_identity: ClassVar[bool] = False
 
     def __init__(self, *, key: str, norm: str | None, tie_break: str,
                  extra: Mapping[str, Any]) -> None:
@@ -419,7 +535,29 @@ class Selector(ABC):
             params[pname] = pvalue
         canonical_json(params)  # params must be canonical JSON primitives
         self._params = params
-        self._identity = selector_identity(self.name, params)
+        self._code = self._code_extras()
+        self._identity = selector_identity(self.name, params, **self._code)
+
+    @classmethod
+    def _code_extras(cls) -> dict[str, str]:
+        """``{"type_version": ..., "code_digest": ...}`` restricted to what the type opts
+        in to (empty for types that do not opt in), computed from the class as it is now."""
+        extras: dict[str, str] = {}
+        if cls.type_version is not None:
+            if not isinstance(cls.type_version, str) or not cls.type_version:
+                raise TypeError(f"{cls.__name__}.type_version must be a non-empty str or None, "
+                                f"got {cls.type_version!r}")
+            extras["type_version"] = cls.type_version
+        if cls.code_identity is not False:
+            if cls.code_identity is not True:
+                raise TypeError(f"{cls.__name__}.code_identity must be a bool")
+            extras["code_digest"] = selector_code_digest(cls)
+        return extras
+
+    def _recompute_identity(self) -> str:
+        """The identity this selector would get if it were constructed now (re-reads the
+        declared type version and, for opted-in types, the class source)."""
+        return selector_identity(self.name, self._params, **self._code_extras())
 
     # ---- identity -------------------------------------------------------------
 
@@ -430,8 +568,14 @@ class Selector(ABC):
 
     @property
     def identity(self) -> str:
-        """``selector_identity(name, params, VERSION)``."""
+        """``selector_identity(name, params, VERSION)``, extended by ``type_version`` /
+        ``code_digest`` for types that opt in to code identity."""
         return self._identity
+
+    @property
+    def code_digest(self) -> str | None:
+        """The class source digest folded into the identity, or ``None`` (not opted in)."""
+        return self._code.get("code_digest")
 
     @property
     def version(self) -> str:
@@ -454,9 +598,13 @@ class Selector(ABC):
         return self._params["norm"]
 
     def describe(self) -> dict[str, Any]:
-        """JSON-safe description: name, params, version, identity and tie-break."""
-        return {"name": self.name, "params": self.params, "version": VERSION,
-                "identity": self._identity, "tie_break": self.tie_break}
+        """JSON-safe description: name, params, version, identity and tie-break, plus
+        ``type_version`` / ``code_digest`` for types that opt in to code identity (the
+        identity is recomputable from the descriptor alone)."""
+        out = {"name": self.name, "params": self.params, "version": VERSION,
+               "identity": self._identity, "tie_break": self.tie_break}
+        out.update(self._code)
+        return out
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Selector) and type(other) is type(self) \
@@ -510,13 +658,29 @@ class Selector(ABC):
         """Choose one candidate.  Pure: the result depends only on the candidate set
         (ids, outputs, order keys), never on the iteration order or on any state.
 
-        Raises :class:`EmptyCandidates` or :class:`MalformedCandidate` (fail-closed).
+        Raises :class:`EmptyCandidates` or :class:`MalformedCandidate` (fail-closed),
+        :class:`MissingAnchor` when a required anchor is absent, and :class:`Abstained`
+        when the policy's declared fallback is to abstain and nothing is acceptable (only
+        selectors configured with such a fallback can abstain).
+        """
+        outcome = self.select_or_abstain(candidates)
+        if isinstance(outcome, Abstention):
+            raise Abstained(outcome.reason, outcome.basis)
+        return outcome
+
+    def select_or_abstain(self, candidates: Iterable[Candidate]) -> "Selection | Abstention":
+        """Like :meth:`select`, but a declared abstention is returned as an
+        :class:`Abstention` (reason and full basis) instead of raising :class:`Abstained`.
+        Every other failure (empty or malformed candidates, a missing required anchor)
+        still raises.  Pure, like :meth:`select`.
         """
         ordered = order_candidates(candidates)
         answers = {c.id: self.answer_of(c.output, c.id) for c in ordered}
         decision_order = ordered if self.tie_break == "lowest_order" else ordered[::-1]
         decision = self._decide(ordered, decision_order, answers)
-        chosen = decision.chosen
+        abstained = isinstance(decision, _Abstain)
+        chosen = None if abstained else decision.chosen
+        tied = () if abstained else decision.tied
         basis: dict[str, Any] = {
             "selector": self.name,
             "identity": self._identity,
@@ -525,23 +689,30 @@ class Selector(ABC):
             "tie_break": self.tie_break,
             "candidate_ids": [c.id for c in ordered],
             "answers": answers,
-            "winner": answers[chosen.id],
-            "selected_from": chosen.id,
-            "decided_by_tie": len(decision.tied) > 1,
-            "tied": list(decision.tied) if len(decision.tied) > 1 else [],
+            "winner": None if chosen is None else answers[chosen.id],
+            "selected_from": None if chosen is None else chosen.id,
+            "decided_by_tie": len(tied) > 1,
+            "tied": list(tied) if len(tied) > 1 else [],
         }
-        for dkey, dvalue in decision.details.items():
+        extras: list[tuple[str, Any]] = list(self._code.items())
+        if abstained:
+            extras += [("abstained", True), ("reason", decision.reason)]
+        extras += list(decision.details.items())
+        for dkey, dvalue in extras:
             if dkey in basis:
                 raise RuntimeError(f"selector detail {dkey!r} collides with a basis key")
             basis[dkey] = dvalue
+        if chosen is None:
+            return Abstention(decision.reason, basis)
         return Selection(chosen.id, dict(chosen.output), basis)
 
     @abstractmethod
     def _decide(self, ordered: Sequence[Candidate], decision_order: Sequence[Candidate],
-                answers: Mapping[str, str]) -> _Decision:
+                answers: Mapping[str, str]) -> "_Decision | _Abstain":
         """Policy core.  ``ordered`` is ascending declared order; ``decision_order`` is the
         order in which ties are resolved (first wins); ``answers`` maps id -> normalized
-        answer.  Must be pure."""
+        answer.  Must be pure.  Returns the decision, or ``_Abstain`` for a declared
+        non-decision."""
 
     # ---- shared helpers for subclasses ------------------------------------------
 
@@ -717,29 +888,100 @@ class EnergyAnchored(Selector):
     ``margin`` must be finite and >= 0.  Basis extras: ``energies``, ``anchor``,
     ``anchor_flagged``, ``anchor_energy``, ``margin``, ``best_alternative`` (id or None),
     ``overridden``.
+
+    Anchor policies (both default to the behaviour above; a parameter enters ``params``,
+    and therefore the identity, only when it is not at its default, so selectors built
+    with the defaults keep the identity they always had):
+
+    * ``anchor_by="content"``: the flagged candidates name the anchor *answer*; every
+      candidate whose normalized answer equals it is a copy of the anchor, flagged or not.
+      Several flagged candidates are legal iff they share one normalized answer
+      (otherwise :class:`MalformedCandidate`).  ``E_a`` is the minimum energy over the
+      copies, the alternatives are the non-copies, and when the anchor is kept the chosen
+      candidate is the lowest-energy copy (equal energies: a flagged copy before an
+      unflagged one, then the first in ascending declared order -- never the tie-break,
+      since all copies carry the same answer).  Copies never compete with each other.
+    * ``on_missing_anchor="fail"``: when no candidate is flagged the selector raises
+      :class:`MissingAnchor` instead of promoting the first candidate.  With the default
+      ``"first"`` the first candidate in ascending order alone becomes the anchor (in
+      either ``anchor_by`` mode; its copies are not collected).
+
+    When either parameter is non-default the basis also carries ``anchor_ids`` (all
+    copies, ascending order; ``anchor`` is the copy that represents them) and
+    ``anchor_source`` (``"flag"``, ``"content"`` or ``"first"``).
     """
 
     name = "energy_anchored"
 
     def __init__(self, key: str = "final_answer", energy_field: str = "energy",
                  margin: float = 0.0, anchor_field: str = "anchor", norm: str | None = None,
-                 tie_break: str = "lowest_order") -> None:
-        super().__init__(key=key, norm=norm, tie_break=tie_break, extra={
+                 tie_break: str = "lowest_order", anchor_by: str = "flag",
+                 on_missing_anchor: str = "first") -> None:
+        if anchor_by not in ANCHOR_BY:
+            raise ValueError(f"anchor_by must be one of {ANCHOR_BY}, got {anchor_by!r}")
+        if on_missing_anchor not in ON_MISSING_ANCHOR:
+            raise ValueError(f"on_missing_anchor must be one of {ON_MISSING_ANCHOR}, "
+                             f"got {on_missing_anchor!r}")
+        extra: dict[str, Any] = {
             "energy_field": _field_name(energy_field, "energy_field"),
             "margin": _param_number(margin, "margin", minimum=0.0),
             "anchor_field": _field_name(anchor_field, "anchor_field"),
-        })
+        }
+        if anchor_by != "flag":  # non-default only: default identities stay unchanged
+            extra["anchor_by"] = anchor_by
+        if on_missing_anchor != "first":
+            extra["on_missing_anchor"] = on_missing_anchor
+        super().__init__(key=key, norm=norm, tie_break=tie_break, extra=extra)
 
     @property
     def margin(self) -> float:
         """The override margin (binary64)."""
         return self._params["margin"]
 
+    @property
+    def anchor_by(self) -> str:
+        """How the anchor is recognized: ``"flag"`` or ``"content"``."""
+        return self._params.get("anchor_by", "flag")
+
+    @property
+    def on_missing_anchor(self) -> str:
+        """What happens when no candidate is flagged: ``"first"`` or ``"fail"``."""
+        return self._params.get("on_missing_anchor", "first")
+
+    def _anchor_copies(self, ordered: Sequence[Candidate],
+                       answers: Mapping[str, str]) -> tuple[list[Candidate], set[str], str]:
+        """``(copies in ascending order, flagged ids, anchor_source)`` under the declared
+        anchor policy.  Raises MalformedCandidate (ambiguous) or MissingAnchor."""
+        anchor_field = self._params["anchor_field"]
+        if self.anchor_by == "flag":
+            anchor, flagged = self._anchor(ordered, anchor_field)
+            if flagged:
+                return [anchor], {anchor.id}, "flag"
+        else:
+            marked = [c for c in ordered if c.output.get(anchor_field) is True]
+            if marked:
+                values = list(dict.fromkeys(answers[c.id] for c in marked))
+                if len(values) > 1:
+                    raise MalformedCandidate(
+                        f"ambiguous anchors {[c.id for c in marked]} (field {anchor_field!r}): "
+                        f"flagged candidates carry different answers {values}")
+                copies = [c for c in ordered if answers[c.id] == values[0]]
+                return copies, {c.id for c in marked}, "content"
+        if self.on_missing_anchor == "fail":
+            raise MissingAnchor(f"no candidate is flagged as the anchor (field {anchor_field!r}) "
+                                f"among {[c.id for c in ordered]}")
+        return [ordered[0]], set(), "first"
+
     def _decide(self, ordered, decision_order, answers) -> _Decision:
         field_name = self._params["energy_field"]
         energies = {c.id: self._energy(c, field_name) for c in ordered}
-        anchor, flagged = self._anchor(ordered, self._params["anchor_field"])
-        alternatives = [c for c in decision_order if c.id != anchor.id]
+        copies, flagged_ids, source = self._anchor_copies(ordered, answers)
+        copy_ids = {c.id for c in copies}
+        anchor_energy = min(energies[c.id] for c in copies)
+        # representative: lowest energy, then flagged before unflagged, then ascending order
+        anchor = min((c for c in copies if energies[c.id] == anchor_energy),
+                     key=lambda c: c.id not in flagged_ids)
+        alternatives = [c for c in decision_order if c.id not in copy_ids]
         best_alt: Candidate | None = None
         overridden = False
         tied: tuple[str, ...] = ()
@@ -747,7 +989,7 @@ class EnergyAnchored(Selector):
             lowest = min(energies[c.id] for c in alternatives)
             top = [c for c in alternatives if energies[c.id] == lowest]
             best_alt = top[0]
-            threshold = Fraction(energies[anchor.id]) - Fraction(self._params["margin"])
+            threshold = Fraction(anchor_energy) - Fraction(self._params["margin"])
             overridden = Fraction(lowest) < threshold
             if overridden:
                 tied = tuple(dict.fromkeys(answers[c.id] for c in top))
@@ -755,12 +997,15 @@ class EnergyAnchored(Selector):
         details = {
             "energies": energies,
             "anchor": anchor.id,
-            "anchor_flagged": flagged,
-            "anchor_energy": energies[anchor.id],
+            "anchor_flagged": bool(flagged_ids),
+            "anchor_energy": anchor_energy,
             "margin": self._params["margin"],
             "best_alternative": best_alt.id if best_alt is not None else None,
             "overridden": overridden,
         }
+        if "anchor_by" in self._params or "on_missing_anchor" in self._params:
+            details["anchor_ids"] = [c.id for c in copies]
+            details["anchor_source"] = source
         return _Decision(chosen, tied, details)
 
 
@@ -867,11 +1112,145 @@ class GreedyAnchored(Selector):
         return _Decision(chosen, tuple(top) if overridden else (), details)
 
 
+class _ThresholdSelector(Selector):
+    """Shared constructor and fallback of the threshold selectors.
+
+    ``tau`` is a finite binary64 number; a candidate is *acceptable* iff its energy is
+    ``<= tau``, compared exactly (``Fraction`` of both binary64 values, so an energy of
+    ``0.1 + 0.2`` is not ``<= 0.3``).  ``fallback`` (one of :data:`FALLBACKS`) says what
+    happens when no candidate is acceptable:
+
+    * ``"argmin"``  -- the lowest-energy candidate is chosen anyway (declared tie-break);
+    * ``"anchor"``  -- the candidate whose ``output[anchor_field] is True`` is chosen;
+      :class:`MissingAnchor` if none is flagged (there is no "first candidate" fallback).
+      With this fallback two flagged candidates are always :class:`MalformedCandidate`,
+      whether or not the fallback is used;
+    * ``"abstain"`` -- no candidate is chosen: :meth:`Selector.select` raises
+      :class:`Abstained`, :meth:`Selector.select_or_abstain` returns an
+      :class:`Abstention` (reason ``"no_acceptable_candidate"``).
+
+    ``anchor_field`` is read only by the ``"anchor"`` fallback.
+    """
+
+    def __init__(self, key: str = "final_answer", energy_field: str = "energy",
+                 tau: float = 0.0, fallback: str = "argmin", anchor_field: str = "anchor",
+                 norm: str | None = None, tie_break: str = "lowest_order") -> None:
+        if fallback not in FALLBACKS:
+            raise ValueError(f"fallback must be one of {FALLBACKS}, got {fallback!r}")
+        super().__init__(key=key, norm=norm, tie_break=tie_break, extra={
+            "energy_field": _field_name(energy_field, "energy_field"),
+            "tau": _param_number(tau, "tau"),
+            "fallback": fallback,
+            "anchor_field": _field_name(anchor_field, "anchor_field"),
+        })
+
+    @property
+    def tau(self) -> float:
+        """The acceptance threshold (binary64)."""
+        return self._params["tau"]
+
+    @property
+    def fallback(self) -> str:
+        """The declared fallback: ``"argmin"``, ``"anchor"`` or ``"abstain"``."""
+        return self._params["fallback"]
+
+    def _threshold_inputs(self, ordered: Sequence[Candidate]
+                          ) -> tuple[dict[str, float], set[str], Candidate | None, dict[str, Any]]:
+        """``(energies, acceptable ids, flagged anchor or None, common basis details)``."""
+        energies = {c.id: self._energy(c, self._params["energy_field"]) for c in ordered}
+        tau = Fraction(self._params["tau"])
+        acceptable = {c.id for c in ordered if Fraction(energies[c.id]) <= tau}
+        details: dict[str, Any] = {
+            "energies": energies,
+            "tau": self._params["tau"],
+            "accepted": bool(acceptable),
+            "acceptable_ids": [c.id for c in ordered if c.id in acceptable],
+            "fallback": self.fallback,
+            "fallback_used": not acceptable,
+        }
+        anchor: Candidate | None = None
+        if self.fallback == "anchor":
+            anchor_field = self._params["anchor_field"]
+            flagged = [c for c in ordered if c.output.get(anchor_field) is True]
+            if len(flagged) > 1:
+                raise MalformedCandidate(
+                    f"ambiguous anchors {[c.id for c in flagged]} (field {anchor_field!r})")
+            anchor = flagged[0] if flagged else None
+            details["anchor"] = anchor.id if anchor is not None else None
+        return energies, acceptable, anchor, details
+
+    def _fall_back(self, ordered: Sequence[Candidate], decision_order: Sequence[Candidate],
+                   answers: Mapping[str, str], energies: Mapping[str, float],
+                   anchor: Candidate | None, details: dict[str, Any]) -> "_Decision | _Abstain":
+        """Apply the declared fallback (no candidate is acceptable)."""
+        if self.fallback == "abstain":
+            return _Abstain("no_acceptable_candidate", details)
+        if self.fallback == "anchor":
+            if anchor is None:
+                raise MissingAnchor(
+                    f"no acceptable candidate and no candidate is flagged as the anchor "
+                    f"(field {self._params['anchor_field']!r}) among {[c.id for c in ordered]}")
+            return _Decision(anchor, (), details)
+        lowest = min(energies.values())
+        top = [c for c in decision_order if energies[c.id] == lowest]
+        return _Decision(top[0], tuple(dict.fromkeys(answers[c.id] for c in top)), details)
+
+
+class ThresholdAccept(_ThresholdSelector):
+    """Threshold-argmin: the lowest-energy candidate wins if its energy is ``<= tau``;
+    otherwise the declared ``fallback`` applies (see the base class: ``"argmin"``,
+    ``"anchor"`` or ``"abstain"``).
+
+    Equal minimum energies are resolved by the declared tie-break.  With
+    ``fallback="argmin"`` the chosen candidate is always the one :class:`ArgminEnergy`
+    picks; the threshold then only shows in the basis.  Basis extras: ``energies``,
+    ``tau``, ``accepted`` (some candidate is acceptable), ``acceptable_ids`` (ascending
+    order), ``fallback``, ``fallback_used``, ``tied_ids`` (the tied minimum-energy
+    candidates, empty when there is no tie) and, for ``fallback="anchor"``, ``anchor``
+    (the flagged id or None).
+    """
+
+    name = "threshold_accept"
+
+    def _decide(self, ordered, decision_order, answers):
+        energies, acceptable, anchor, details = self._threshold_inputs(ordered)
+        lowest = min(energies.values())
+        top = [c for c in decision_order if energies[c.id] == lowest]
+        details["tied_ids"] = [c.id for c in top] if len(top) > 1 else []
+        if acceptable:
+            return _Decision(top[0], tuple(dict.fromkeys(answers[c.id] for c in top)), details)
+        return self._fall_back(ordered, decision_order, answers, energies, anchor, details)
+
+
+class FirstAccept(_ThresholdSelector):
+    """First-accept: the first acceptable candidate (energy ``<= tau``) in *decision
+    order* wins, whatever the energies of the later ones; if none is acceptable the
+    declared ``fallback`` applies (see the base class).
+
+    Decision order is ascending declared order under ``tie_break="lowest_order"`` and the
+    reverse under ``"highest_order"`` (so that setting is "last accept").  Because the
+    policy ranks all acceptable candidates equal and the order decides, ``decided_by_tie``
+    is True whenever the acceptable candidates carry more than one answer.  Basis extras:
+    ``energies``, ``tau``, ``accepted``, ``acceptable_ids``, ``fallback``,
+    ``fallback_used`` and, for ``fallback="anchor"``, ``anchor``.
+    """
+
+    name = "first_accept"
+
+    def _decide(self, ordered, decision_order, answers):
+        energies, acceptable, anchor, details = self._threshold_inputs(ordered)
+        if acceptable:
+            ok = [c for c in decision_order if c.id in acceptable]
+            return _Decision(ok[0], tuple(dict.fromkeys(answers[c.id] for c in ok)), details)
+        return self._fall_back(ordered, decision_order, answers, energies, anchor, details)
+
+
 # ------------------------------------------------------------- types and registry
 
 SELECTOR_TYPES: dict[str, type[Selector]] = {
     cls.name: cls for cls in (MajorityVote, EnergyTieBreakMajority, ArgminEnergy,
-                              EnergyAnchored, EnergyWeightedVote, GreedyAnchored)
+                              EnergyAnchored, EnergyWeightedVote, GreedyAnchored,
+                              ThresholdAccept, FirstAccept)
 }
 _BUILTIN_TYPE_NAMES = frozenset(SELECTOR_TYPES)
 
@@ -880,7 +1259,10 @@ def register_selector_type(cls: type[Selector], *, replace: bool = False) -> Non
     """Make a custom :class:`Selector` subclass rebuildable by :func:`selector_from_spec`.
 
     Built-in names cannot be replaced; another class under an existing custom name needs
-    ``replace=True``.
+    ``replace=True``.  Replacing a class changes the identities it produces only if the
+    type opts in to code identity (``type_version`` / ``code_identity``, see
+    :class:`Selector`); for a type that does not, logged identities keep resolving to the
+    new class and nothing detects the change.
     """
     if not (isinstance(cls, type) and issubclass(cls, Selector)) or not cls.name:
         raise TypeError("register_selector_type expects a Selector subclass with a name")
@@ -900,6 +1282,11 @@ def selector_from_spec(name: str, params: Mapping[str, Any], *,
     or coerced fields), ``version`` (if given) must equal :data:`VERSION`, and
     ``identity`` (if given) must equal the rebuilt identity; otherwise
     :class:`SelectorIdentityMismatch`.  Unknown names raise :class:`UnknownSelector`.
+
+    For a type that opts in to code identity the rebuilt identity includes the declared
+    ``type_version`` and/or the digest of the class source registered *now*, so a logged
+    identity produced by other code is refused.  For every other type the check covers
+    name, params and :data:`VERSION` only.
     """
     cls = SELECTOR_TYPES.get(name)
     if cls is None:
@@ -925,8 +1312,9 @@ class SelectorRegistry:
     any mismatch (J6).
 
     ``register`` is idempotent for equal selectors.  ``resolve`` checks that the stored
-    selector still hashes to the requested identity and, when the logged name, params or
-    version are supplied, that they agree with it.
+    selector still hashes to the requested identity (for a type that opts in to code
+    identity this re-reads the declared type version and the class source) and, when the
+    logged name, params or version are supplied, that they agree with it.
     """
 
     def __init__(self, selectors: Iterable[Selector] = ()) -> None:
@@ -968,7 +1356,7 @@ class SelectorRegistry:
         :class:`SelectorIdentityMismatch` when anything disagrees.
         """
         selector = self.get(identity)
-        recomputed = selector_identity(selector.name, selector.params)
+        recomputed = selector._recompute_identity()
         if recomputed != identity:
             raise SelectorIdentityMismatch(
                 f"registered selector now hashes to {recomputed}, not {identity}")

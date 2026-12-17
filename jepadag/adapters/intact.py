@@ -68,6 +68,7 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import copy
 import hashlib
 import importlib
 import inspect
@@ -80,7 +81,8 @@ from typing import Any, Iterator, Mapping, Sequence
 from ..activities import Context
 from ..canonical import SerializationError, canonical_bytes, register_codec, sha256_hex
 from ..determinism import fingerprint
-from ..runner import TerminalError
+from ..graph import split_id
+from ..runner import ConfigurationError, TerminalError
 from ..selectors import EnergyAnchored, register_selector_type
 
 __all__ = [
@@ -96,17 +98,25 @@ __all__ = [
     "intact_modules",
     "checkpoint_fingerprint",
     "model_config_digest",
+    "ModelMutatedError",
+    "ModelHandle",
+    "ModelStore",
+    "InfoSources",
+    "FINGERPRINT_MODES",
+    "IDENTITY_FIELDS",
     "context_pairing",
     "legacy_direct_plan",
     "aligned_direct_plan",
     "direct_plan",
     "expand_info",
     "per_env_energy",
+    "prefix_energies",
     "rollout_terminal_latent",
     "sdpa_context",
     "intact_fingerprint",
     "IntactProposerExecutor",
     "IntactVerifierExecutor",
+    "IntactPlanNoiseExecutor",
     "GuardedSelect",
     "perturb_modulation",
     "tiny_intact",
@@ -444,6 +454,172 @@ def _check_eval(model: Any, node_id: str) -> None:
             "dropout/BatchNorm make calls stochastic and mutate state",
             reason="model_not_eval",
         )
+
+
+# =========================================================================== model handles
+
+
+class ModelMutatedError(TerminalError, ConfigurationError):
+    """A :class:`ModelHandle`'s private module no longer hashes to its registered identity.
+
+    It is a :class:`~jepadag.runner.ConfigurationError` (the configuration the run was
+    started with no longer exists) and a :class:`~jepadag.runner.TerminalError` with
+    reason ``"model_mutated"``, so a node that hits it fails permanently and is never
+    retried.
+    """
+
+    def __init__(self, message: str = "model mutated after registration") -> None:
+        TerminalError.__init__(self, message, reason="model_mutated")
+
+
+class ModelHandle:
+    """A registered model: a private frozen copy with its identity computed once.
+
+    ``ModelHandle(model)`` deep-copies ``model``, puts the copy in eval mode, sets
+    ``requires_grad`` to False on every parameter and computes
+    :func:`checkpoint_fingerprint` and :func:`model_config_digest` of the copy exactly
+    once (``handle.checkpoint``, ``handle.model_config``; ``handle.ref`` is
+    ``{"checkpoint": sha, "model_config": digest}``).  ``handle.module`` is the copy; it is
+    what executors run.
+
+    Cost: one extra copy of the weights for the lifetime of the handle, plus one full
+    hash per verification.
+
+    Guarantee, exactly: the caller's original module and the handle share no tensor, so
+    no write to the original (in place, through ``.data``, by an optimizer or by
+    ``load_state_dict``) can reach the handle.  A write to ``handle.module`` itself is
+    *not* prevented and is *not* noticed when it happens: it is caught by the next
+    :meth:`verify`, which re-hashes every ``state_dict`` entry and the configuration and
+    raises :class:`ModelMutatedError` (``"model mutated after registration"``) on any
+    difference.  Activities recorded between such a write and the next verification carry
+    the registered identity although they ran other weights; ``verify_every=1`` closes
+    that window at the cost of one full hash per call.  The handle never consults tensor
+    ``_version`` counters or ``data_ptr`` (writes through ``.data`` bypass both).
+
+    Executors verify at the first call of each run id (a change of ``ctx.run_id``) and,
+    when ``verify_every`` is ``N > 0``, at every N-th call.  After a failed verification
+    the handle stays refused: every later use raises again.
+    """
+
+    def __init__(self, model: Any, *, verify_every: int = 0) -> None:
+        if isinstance(model, ModelHandle):
+            raise TypeError("ModelHandle wraps a module, not another ModelHandle")
+        if type(verify_every) is not int or verify_every < 0:
+            raise ValueError(f"verify_every must be an int >= 0, got {verify_every!r}")
+        for name in ("state_dict", "named_modules", "parameters", "eval"):
+            if not callable(getattr(model, name, None)):
+                raise TypeError(f"model lacks torch.nn.Module.{name}; expected a module")
+        module = copy.deepcopy(model)
+        module.eval()
+        for parameter in module.parameters():
+            parameter.requires_grad_(False)
+        self._module = module
+        self.verify_every = verify_every
+        self.checkpoint = checkpoint_fingerprint(module)
+        self.model_config = model_config_digest(module)
+        #: Number of executor calls that used this handle.
+        self.calls = 0
+        #: Number of full verifications performed (the registration hash is not counted).
+        self.verifications = 0
+        self._last_run_id: Any = _UNSET
+        self._mutated = False
+
+    @property
+    def module(self) -> Any:
+        """The private eval-mode copy executors run.  Do not write to it."""
+        return self._module
+
+    @property
+    def ref(self) -> dict:
+        """``{"checkpoint": sha, "model_config": digest}``: the dataflow reference of this
+        model (what a node emits as ``output["model_ref"]``)."""
+        return {"checkpoint": self.checkpoint, "model_config": self.model_config}
+
+    def verify(self) -> None:
+        """Re-hash the private module fully and compare with the registered identity.
+
+        Raises :class:`ModelMutatedError` if the weights, buffers, configuration or
+        train/eval flags differ (and on every later call once that has happened)."""
+        if self._mutated:
+            raise ModelMutatedError()
+        self.verifications += 1
+        if checkpoint_fingerprint(self._module) != self.checkpoint \
+                or model_config_digest(self._module) != self.model_config:
+            self._mutated = True
+            raise ModelMutatedError()
+
+    def checked(self, run_id: Any = None) -> Any:
+        """Count one executor call, verify if a boundary is due (first call under
+        ``run_id``, or every ``verify_every`` calls) and return :attr:`module`."""
+        if self._mutated:
+            raise ModelMutatedError()
+        self.calls += 1
+        due = self._last_run_id is _UNSET or run_id != self._last_run_id
+        self._last_run_id = run_id
+        if self.verify_every and self.calls % self.verify_every == 0:
+            due = True
+        if due:
+            self.verify()
+        return self._module
+
+    def __repr__(self) -> str:
+        return f"ModelHandle(checkpoint={self.checkpoint[:12]}, model_config={self.model_config[:12]})"
+
+
+_UNSET = object()
+
+
+def _model_ref(value: Any) -> tuple[str, str] | None:
+    """``(checkpoint, model_config)`` of a well-formed model reference, else ``None``."""
+    if not isinstance(value, Mapping):
+        return None
+    checkpoint, config = value.get("checkpoint"), value.get("model_config")
+    if not isinstance(checkpoint, str) or not isinstance(config, str):
+        return None
+    return checkpoint, config
+
+
+class ModelStore:
+    """An in-memory table of registered models, addressed by identity.
+
+    ``register(model_or_handle)`` stores a :class:`ModelHandle` (a bare module is wrapped
+    in one, i.e. copied) under ``(checkpoint sha, model-config digest)`` and returns its
+    reference ``{"checkpoint": sha, "model_config": digest}``; registering an identity that
+    is already present keeps the first handle.  ``resolve(ref)`` returns the handle or
+    raises ``KeyError``.  A node that trains or loads a model registers it and emits the
+    reference as ``output["model_ref"]``; an executor built with ``model_input=`` and
+    ``models=`` resolves it.  The store lives in process memory only: weights are not
+    written to the event log, so a counterfactual in another process must be given a store
+    holding the same models (an unknown reference fails closed).
+    """
+
+    def __init__(self) -> None:
+        self._handles: dict[tuple[str, str], ModelHandle] = {}
+
+    def register(self, model: Any, *, verify_every: int = 0) -> dict:
+        """Register ``model`` (a :class:`ModelHandle`, or a module to wrap) and return its
+        reference.  ``verify_every`` applies only when a module is wrapped here."""
+        handle = model if isinstance(model, ModelHandle) else ModelHandle(model, verify_every=verify_every)
+        self._handles.setdefault((handle.checkpoint, handle.model_config), handle)
+        return handle.ref
+
+    def resolve(self, ref: Any) -> ModelHandle:
+        """Return the handle registered under ``ref`` (``KeyError`` if malformed or unknown)."""
+        identity = _model_ref(ref)
+        if identity is None or identity not in self._handles:
+            raise KeyError(f"unknown model reference {ref!r}")
+        return self._handles[identity]
+
+    def __contains__(self, ref: object) -> bool:
+        identity = _model_ref(ref)
+        return identity is not None and identity in self._handles
+
+    def __len__(self) -> int:
+        return len(self._handles)
+
+    def refs(self) -> list[dict]:
+        """The registered references, sorted."""
+        return [{"checkpoint": c, "model_config": m} for c, m in sorted(self._handles)]
 
 
 def _check_observation(info: Mapping[str, Any], node_id: str, *, require: Sequence[str],
@@ -865,6 +1041,63 @@ def per_env_energy(
     return costs[:, 0] if single else costs
 
 
+def prefix_energies(model: Any, info: Mapping[str, Any], plan: Any) -> Any:
+    """Return the verifier energy of every prefix of each plan, from one rollout per plan.
+
+    ``plan`` is ``[B,H,A]`` and ``info`` holds ``[B,...]`` tensors with a single observed
+    frame (``pixels`` ``[B,1,...]``; other ``T`` raise ``ValueError``).  The result is a
+    float32 ``[B,H]`` tensor on the model's device whose column ``h-1`` is ``||zhat_h -
+    z_goal||^2`` for the latent ``JEPA.rollout`` predicts after the first ``h`` actions,
+    reduced exactly as ``JEPA.criterion`` does.  Every environment is rolled out alone
+    (batch 1, sample 1), once, where ``H`` separate ``get_cost`` calls on the prefixes
+    ``plan[:, :h]`` make ``H(H+1)/2`` predictor steps.
+
+    Agreement with those separate calls.  The predictor is causal and each rollout step
+    feeds it the same context a shorter rollout would, so the two are the same arithmetic.
+    Measured on :func:`tiny_intact` (CPU, float32, math SDPA kernel, 5 model seeds, H = 6):
+    column ``h-1`` is bitwise equal to ``per_env_energy(model, info, plan[:, :h])`` for
+    every ``h``, and the last column to ``per_env_energy(model, info, plan)``
+    (``test_prefix_energies_equal_separate_prefix_scorings``).  That is an observation on
+    that configuration, not a guarantee for other kernels, devices or dtypes, where
+    batched kernels may round a longer sequence differently.
+
+    Runs under ``torch.inference_mode``; the model must be in eval mode; never mutates
+    ``model`` or ``info``.  Raises ``FloatingPointError`` on a non-finite energy and
+    ``ValueError`` on shape mismatches.
+    """
+    torch = _torch()
+    if getattr(model, "training", False):
+        raise ValueError("model must be in eval mode to score plans")
+    if not torch.is_tensor(plan) or plan.ndim != 3 or plan.size(1) < 1:
+        raise ValueError("plan must be a [B,H,A] tensor with H >= 1")
+    pixels = info.get("pixels")
+    if not torch.is_tensor(pixels) or pixels.ndim < 2 or pixels.size(1) != 1:
+        raise ValueError("prefix_energies needs info['pixels'] of shape [B,1,...] (one observed frame)")
+    if pixels.size(0) != plan.size(0):
+        raise ValueError(f"info has batch {pixels.size(0)} but plan has batch {plan.size(0)}")
+    device = next(model.parameters()).device
+    functional = torch.nn.functional
+    rows = []
+    with torch.inference_mode():
+        for b in range(plan.size(0)):
+            info_b = {
+                key: value[b:b + 1].to(device) if torch.is_tensor(value) else value
+                for key, value in info.items()
+            }
+            # get_cost's own steps: goal from the collapsed info, rollout of the expanded one.
+            goal = model._encode_goal({k: v for k, v in info_b.items() if torch.is_tensor(v)})
+            rolled = model.rollout(expand_info(info_b, 1), plan[b:b + 1, None].to(device))
+            predicted = rolled["predicted_emb"][:, 0, 1:]  # [1, H, D]: zhat_1 .. zhat_H
+            target = goal[:, None].expand_as(predicted)
+            rows.append(functional.mse_loss(predicted, target.detach(), reduction="none").sum(dim=-1)[0].float())
+        energies = torch.stack(rows)
+        if tuple(energies.shape) != (plan.size(0), plan.size(1)):
+            raise ValueError(f"energy shape {tuple(energies.shape)} != {(plan.size(0), plan.size(1))}")
+        if not torch.isfinite(energies).all():
+            raise FloatingPointError("the rollout produced non-finite prefix energies")
+    return energies.clone()
+
+
 def rollout_terminal_latent(model: Any, info: Mapping[str, Any], plans: Any) -> Any:
     """Return the terminal latent ``JEPA.rollout`` predicts for each ``[B,H,A]`` plan.
 
@@ -911,6 +1144,13 @@ def sdpa_context(backend: str) -> contextlib.AbstractContextManager:
     return torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH)
 
 
+#: Executor fingerprint modes: what goes into an activity's content address.
+FINGERPRINT_MODES = ("strict", "identity")
+
+#: The fingerprint fields that form the content address under ``fingerprint_mode="identity"``.
+IDENTITY_FIELDS = ("checkpoint", "model_config", "param_dtype", "sdpa_backend", "batch_shape")
+
+
 def intact_fingerprint(model: Any, info: Mapping[str, Any], *, sdpa_backend: str,
                        **extra: Any) -> dict:
     """Return the J8 fingerprint of an INTACT model call: :func:`jepadag.determinism.
@@ -918,14 +1158,22 @@ def intact_fingerprint(model: Any, info: Mapping[str, Any], *, sdpa_backend: str
     ``model_config`` (:func:`model_config_digest`), ``device``, ``param_dtype``,
     ``sdpa_backend``, ``batch_shape`` (pixels shape) and any ``extra`` items.  Part of every
     activity key the executors record, so a pin answers only the same weights *and* the
-    same configuration and code."""
+    same configuration and code.
+
+    ``model`` is a module (both digests are computed by this call, hashing every weight)
+    or a :class:`ModelHandle` (its cached identity is used and nothing is hashed; the
+    handle's own verification boundaries are what keep that identity true)."""
     torch = _torch()
-    parameter = next(model.parameters())
+    if isinstance(model, ModelHandle):
+        module, checkpoint, config = model.module, model.checkpoint, model.model_config
+    else:
+        module, checkpoint, config = model, checkpoint_fingerprint(model), model_config_digest(model)
+    parameter = next(module.parameters())
     pixels = info.get("pixels")
     return fingerprint(
         include_torch=True,
-        checkpoint=checkpoint_fingerprint(model),
-        model_config=model_config_digest(model),
+        checkpoint=checkpoint,
+        model_config=config,
         device=str(parameter.device),
         param_dtype=str(parameter.dtype),
         sdpa_backend=sdpa_backend,
@@ -942,17 +1190,15 @@ def _activity_cost(cost: Any) -> float:
     return float(cost)
 
 
-def _info_from(ctx: Context, param: str, default: Mapping[str, Any] | None) -> dict:
-    """Observation source, in order: ``ctx.params[param]``; the first completed input whose
-    output carries ``param``; the executor's ``default``."""
-    value = ctx.params.get(param)
-    if value is None:
-        for output in ctx.completed_inputs().values():
-            if isinstance(output, Mapping) and output.get(param) is not None:
-                value = output[param]
-                break
-    if value is None:
-        value = default
+def _lineage_key(node_id: str) -> str:
+    """The lineage key of an input id (the id itself if it is not ``key.gN``)."""
+    try:
+        return split_id(node_id)[0]
+    except (ValueError, TypeError):
+        return node_id
+
+
+def _checked_tensors(value: Any, ctx: Context, param: str) -> dict:
     if not isinstance(value, Mapping) or not value:
         raise TerminalError(
             f"node {ctx.node_id}: no observation {param!r} in params, inputs or executor default",
@@ -967,7 +1213,274 @@ def _info_from(ctx: Context, param: str, default: Mapping[str, Any] | None) -> d
     return dict(value)
 
 
-class IntactProposerExecutor:
+def _info_from(ctx: Context, param: str, default: Mapping[str, Any] | None) -> dict:
+    """Observation source, in order: ``ctx.params[param]``; the single completed input
+    whose output carries ``param``; the executor's ``default``.  When the params carry no
+    observation and more than one completed input does, the node fails with
+    ``TerminalError(reason="ambiguous_observation")`` (use :class:`InfoSources`)."""
+    value = ctx.params.get(param)
+    if value is None:
+        carriers = [
+            node_id
+            for node_id, output in ctx.completed_inputs().items()
+            if isinstance(output, Mapping) and output.get(param) is not None
+        ]
+        if len(carriers) > 1:
+            raise TerminalError(
+                f"node {ctx.node_id}: inputs {carriers} all carry an observation {param!r}; "
+                "declare which input supplies which field with sources=InfoSources(...)",
+                reason="ambiguous_observation",
+            )
+        if carriers:
+            value = ctx.inputs[carriers[0]][param]
+    if value is None:
+        value = default
+    return _checked_tensors(value, ctx, param)
+
+
+_INFO_FIELDS = ("pixels", "goal", "action")
+
+
+@dataclass(frozen=True)
+class InfoSources:
+    """Where each observation field of an INTACT executor comes from.
+
+    Each of ``pixels``, ``goal`` and ``action`` is ``None`` (the field is not supplied) or
+    ``(input_key, field_path)``: ``input_key`` is the *lineage key* of one of the node's
+    inputs (the part of its id before ``.gN``) and ``field_path`` a dotted path into that
+    input's output (``"info.pixels"``, ``"subgoal"``).  At least one field must be given.
+
+    :meth:`resolve` reads every field from exactly the completed input whose lineage key
+    matches.  Zero matches (the input is not declared, failed or was removed) or several
+    (two generations of one key) fail the node with
+    ``TerminalError(reason="ambiguous_observation")``; a path that does not lead to a value
+    gives ``"missing_observation"`` and a value that is not a tensor
+    ``"malformed_observation"``.  Nothing is taken from ``ctx.params`` or an executor
+    default: with sources, an observation in the params is itself
+    ``"ambiguous_observation"``.  Which field path is read is fixed by this object; which
+    *node* it was read from is echoed by the executors as ``output["info_sources"]``
+    (``{field: input node id}``).  The composed observation enters the activity request
+    exactly as a hand-composed one would, so the content address is that of the same
+    tensors supplied through ``params``.
+    """
+
+    pixels: tuple[str, str] | None = None
+    goal: tuple[str, str] | None = None
+    action: tuple[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        given = 0
+        for name in _INFO_FIELDS:
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if type(value) not in (tuple, list) or len(value) != 2 \
+                    or not all(isinstance(part, str) and part for part in value) \
+                    or not all(value[1].split(".")):
+                raise ValueError(
+                    f"InfoSources.{name} must be (input_key, 'dotted.field.path'), got {value!r}"
+                )
+            object.__setattr__(self, name, (value[0], value[1]))
+            given += 1
+        if not given:
+            raise ValueError("InfoSources needs at least one of pixels, goal, action")
+
+    def to_dict(self) -> dict:
+        """``{field: [input_key, field_path]}`` for the declared fields (canonical)."""
+        return {name: list(getattr(self, name)) for name in _INFO_FIELDS if getattr(self, name) is not None}
+
+    def resolve(self, ctx: Context) -> tuple[dict, dict]:
+        """Return ``(info, info_sources)``: the composed observation and ``{field: input
+        node id}``.  Raises ``TerminalError`` as described in the class docstring."""
+        completed = ctx.completed_inputs()
+        info: dict = {}
+        origin: dict = {}
+        for name in _INFO_FIELDS:
+            declared = getattr(self, name)
+            if declared is None:
+                continue
+            input_key, path = declared
+            matches = [node_id for node_id in completed if _lineage_key(node_id) == input_key]
+            if len(matches) != 1:
+                raise TerminalError(
+                    f"node {ctx.node_id}: observation field {name!r} is declared to come from "
+                    f"input {input_key!r}, which matches {len(matches)} completed inputs "
+                    f"({matches})",
+                    reason="ambiguous_observation",
+                )
+            value: Any = completed[matches[0]]
+            for part in path.split("."):
+                if not isinstance(value, Mapping) or value.get(part) is None:
+                    raise TerminalError(
+                        f"node {ctx.node_id}: input {matches[0]} has no field {path!r} "
+                        f"(observation field {name!r})",
+                        reason="missing_observation",
+                    )
+                value = value[part]
+            if not is_tensor(value):
+                raise TerminalError(
+                    f"node {ctx.node_id}: {matches[0]}:{path} (observation field {name!r}) "
+                    "is not a tensor",
+                    reason="malformed_observation",
+                )
+            info[name] = value
+            origin[name] = matches[0]
+        return info, origin
+
+
+class _IntactModelExecutor:
+    """Shared model binding, observation lookup and fingerprinting of the INTACT executors.
+
+    Model binding (exactly one of):
+
+    * ``model=<module>`` -- legacy: the module is run as is and both identity digests are
+      re-computed (every weight hashed) on every call.
+    * ``model=<ModelHandle>`` -- the handle's private copy is run and its cached identity
+      used; the handle is fully verified at the first call of each run id and every
+      ``verify_every`` calls (see :class:`ModelHandle` for the exact guarantee).
+    * ``model_input=<lineage key>, models=<ModelStore>`` -- the model is dataflow: the
+      completed input with that lineage key must carry ``output["model_ref"]``, which is
+      resolved through the store; its identity is the fingerprint's.  No such input, no
+      reference or an unregistered one fails the node with
+      ``TerminalError(reason="unknown_model_ref")``; a resolved model that does not meet
+      the executor's requirements with ``"bad_model"``.
+
+    Without ``model_input``, a completed input whose output carries a ``model_ref`` that
+    is not this executor's own model identity (or is malformed) fails the node with
+    ``TerminalError(reason="model_input_ignored")`` before any model call: the executor
+    would otherwise score with a model the graph did not hand it.  With ``model_input``
+    only the declared input is read; references on other inputs are not checked.
+
+    ``fingerprint_mode``: ``"strict"`` (default) puts the whole :func:`intact_fingerprint`
+    in the content address.  ``"identity"`` puts only :data:`IDENTITY_FIELDS` there and
+    records the whole fingerprint as the activity's ``numerics`` profile (logged and
+    hash-covered, outside the key).  ``"identity"`` lets a pin be reused when library
+    versions, thread counts, device or SDPA switches differ, and therefore does **not**
+    guarantee that re-execution under those other numerics would be bit-identical; the
+    recorded numerics profile is what an auditor compares.  Nothing here compares it.
+    """
+
+    model: Any
+    handle: ModelHandle | None
+    model_input: str | None
+    models: ModelStore | None
+    sources: InfoSources | None
+    fingerprint_mode: str
+    sdpa_backend: str
+    info_param: str
+    default_info: dict | None
+
+    def _bind_model(self, model: Any, model_input: Any, models: Any, sources: Any,
+                    fingerprint_mode: Any, info: Any) -> None:
+        if fingerprint_mode not in FINGERPRINT_MODES:
+            raise ValueError(f"fingerprint_mode must be one of {FINGERPRINT_MODES}, got {fingerprint_mode!r}")
+        if sources is not None and not isinstance(sources, InfoSources):
+            raise TypeError("sources must be an InfoSources or None")
+        if sources is not None and info is not None:
+            raise ValueError("pass either sources or a default info, not both")
+        self.fingerprint_mode = fingerprint_mode
+        self.sources = sources
+        self.handle = None
+        if model_input is not None:
+            if model is not None:
+                raise ValueError("pass either model or model_input, not both")
+            if not isinstance(model_input, str) or not model_input:
+                raise ValueError("model_input must be the lineage key of an input (non-empty str)")
+            if not isinstance(models, ModelStore):
+                raise TypeError("model_input requires models=<ModelStore>")
+            self.model = None
+        else:
+            if model is None:
+                raise ValueError("a model (module or ModelHandle) or model_input is required")
+            if models is not None:
+                raise ValueError("models is only used together with model_input")
+            if isinstance(model, ModelHandle):
+                self.handle = model
+                model = model.module
+            self._require(model)
+            self.model = model
+        self.model_input = model_input
+        self.models = models
+
+    def _require(self, model: Any) -> None:  # overridden
+        raise NotImplementedError
+
+    def _observation(self, ctx: Context) -> tuple[dict, dict | None]:
+        if self.sources is None:
+            return _info_from(ctx, self.info_param, self.default_info), None
+        if ctx.params.get(self.info_param) is not None:
+            raise TerminalError(
+                f"node {ctx.node_id}: params carry an observation {self.info_param!r} although "
+                "the executor reads it from declared input sources",
+                reason="ambiguous_observation",
+            )
+        return self.sources.resolve(ctx)
+
+    def _model_for(self, ctx: Context) -> tuple[Any, Any, str | None]:
+        """Return ``(module to run, identity source for the fingerprint, model input id)``."""
+        if self.model_input is None:
+            if self.handle is not None:
+                return self.handle.checked(ctx.run_id), self.handle, None
+            return self.model, self.model, None
+        matches = [
+            (node_id, output)
+            for node_id, output in ctx.completed_inputs().items()
+            if _lineage_key(node_id) == self.model_input
+        ]
+        if len(matches) != 1:
+            raise TerminalError(
+                f"node {ctx.node_id}: model input {self.model_input!r} matches {len(matches)} "
+                "completed inputs",
+                reason="unknown_model_ref",
+            )
+        node_id, output = matches[0]
+        ref = output.get("model_ref") if isinstance(output, Mapping) else None
+        assert self.models is not None
+        try:
+            handle = self.models.resolve(ref)
+        except KeyError as exc:
+            raise TerminalError(
+                f"node {ctx.node_id}: input {node_id} carries model_ref {ref!r}, which is not "
+                "registered in the executor's ModelStore",
+                reason="unknown_model_ref",
+            ) from exc
+        module = handle.checked(ctx.run_id)
+        try:
+            self._require(module)
+        except (TypeError, RuntimeError, ValueError) as exc:
+            raise TerminalError(
+                f"node {ctx.node_id}: the model referenced by {node_id} cannot be used here: {exc}",
+                reason="bad_model",
+            ) from exc
+        return module, handle, node_id
+
+    def _fingerprints(self, ctx: Context, identity: Any, info: Mapping[str, Any]) -> tuple[dict, dict | None]:
+        """Return ``(content-address fingerprint, numerics profile or None)`` and enforce
+        the ``model_input_ignored`` contract."""
+        full = intact_fingerprint(identity, info, sdpa_backend=self.sdpa_backend)
+        if self.model_input is None:
+            own = (full["checkpoint"], full["model_config"])
+            for node_id, output in ctx.completed_inputs().items():
+                if isinstance(output, Mapping) and output.get("model_ref") is not None \
+                        and _model_ref(output["model_ref"]) != own:
+                    raise TerminalError(
+                        f"node {ctx.node_id}: input {node_id} carries a model_ref that is not "
+                        "this executor's model; build the executor with model_input= to use it",
+                        reason="model_input_ignored",
+                    )
+        if self.fingerprint_mode == "strict":
+            return full, None
+        return {name: full[name] for name in IDENTITY_FIELDS}, full
+
+    @staticmethod
+    def _record(ctx: Context, kind: str, request: Any, fn: Any, fp: dict, numerics: dict | None,
+                cost: float) -> Any:
+        if numerics is None:
+            return ctx.record(kind, request, fn, fingerprint=fp, cost=cost)
+        return ctx.record(kind, request, fn, fingerprint=fp, cost=cost, numerics=numerics)
+
+
+class IntactProposerExecutor(_IntactModelExecutor):
     """System-1 executor: a Direct plan from INTACT's amortized actor, as an activity.
 
     ``executor(ctx)`` reads the observation (``pixels``, ``goal``, ``action`` history
@@ -985,7 +1498,17 @@ class IntactProposerExecutor:
     deterministic contract violation) is likewise terminal (``"bad_inputs"``).  With
     ``noise_std > 0`` Gaussian noise from a generator seeded by
     ``ctx.rng(("plan_noise", noise_material))`` is added (deterministic per node; used to
-    build candidate pools).
+    build candidate pools; each such node makes its own actor call -- see
+    :class:`IntactPlanNoiseExecutor` for pools that cost one).
+
+    Observation lookup: when the params carry no observation and more than one completed
+    input does, the node fails with ``TerminalError(reason="ambiguous_observation")``
+    instead of taking the first.  ``sources=InfoSources(...)`` reads each field from a
+    declared input instead and adds ``info_sources`` to the output.  ``model`` may be a
+    module or a :class:`ModelHandle`; ``model_input``/``models`` and ``fingerprint_mode``
+    are described in :class:`_IntactModelExecutor`'s contract (same for both executors):
+    a model read from an input adds ``model_input`` (that input's id) to the output, an
+    input carrying a foreign ``model_ref`` fails the node (``"model_input_ignored"``).
 
     Output: ``plan`` (tensor), ``plan_sha256``, ``final_answer`` (= ``plan_sha256``),
     ``anchor``, ``pairing``, ``horizon``, ``checkpoint``, ``diagnostics``; plus ``info``
@@ -995,10 +1518,11 @@ class IntactProposerExecutor:
     """
 
     ACTIVITY_KIND = "intact.direct_plan"
+    __doc__ = (__doc__ or "") + "\n    Shared contract:\n" + (_IntactModelExecutor.__doc__ or "")
 
     def __init__(
         self,
-        model: Any,
+        model: Any = None,
         *,
         horizon: int = 5,
         pairing: str = "aligned",
@@ -1007,13 +1531,16 @@ class IntactProposerExecutor:
         sdpa_backend: str = "math",
         cost: float = 1.0,
         echo_info: bool = False,
+        sources: InfoSources | None = None,
+        model_input: str | None = None,
+        models: ModelStore | None = None,
+        fingerprint_mode: str = "strict",
     ) -> None:
-        _check_model(model)
+        self._bind_model(model, model_input, models, sources, fingerprint_mode, info)
         if pairing not in PAIRINGS:
             raise ValueError(f"pairing must be one of {PAIRINGS}, got {pairing!r}")
         if sdpa_backend not in SDPA_BACKENDS:
             raise ValueError(f"sdpa_backend must be one of {SDPA_BACKENDS}")
-        self.model = model
         self.horizon = _positive_int(horizon, "horizon")
         self.pairing = pairing
         self.info_param = info_param
@@ -1023,10 +1550,14 @@ class IntactProposerExecutor:
         self.echo_info = bool(echo_info)
         self.model_calls = 0
 
+    def _require(self, model: Any) -> None:
+        _check_model(model)
+
     def __call__(self, ctx: Context) -> dict:
         """Execute one proposer node (see the class docstring for the contract)."""
-        info = _info_from(ctx, self.info_param, self.default_info)
-        _check_eval(self.model, ctx.node_id)
+        info, info_sources = self._observation(ctx)
+        model, identity, model_node = self._model_for(ctx)
+        _check_eval(model, ctx.node_id)
         _check_observation(info, ctx.node_id, require=("pixels", "goal", "action"), single_env=False)
         try:
             horizon = _positive_int(ctx.params.get("horizon", self.horizon), "horizon")
@@ -1055,14 +1586,14 @@ class IntactProposerExecutor:
             "info": info,
             "noise": noise,
         }
-        fp = intact_fingerprint(self.model, info, sdpa_backend=self.sdpa_backend)
+        fp, numerics = self._fingerprints(ctx, identity, info)
 
         def compute() -> dict:
             self.model_calls += 1
             torch = _torch()
             with sdpa_context(self.sdpa_backend):
                 try:
-                    plan, diagnostics = direct_plan(self.model, info, horizon, pairing=pairing)
+                    plan, diagnostics = direct_plan(model, info, horizon, pairing=pairing)
                 except (ValueError, KeyError, IndexError) as exc:
                     raise TerminalError(
                         f"node {ctx.node_id}: Direct plan rejected its inputs: {exc}", reason="bad_inputs"
@@ -1082,7 +1613,7 @@ class IntactProposerExecutor:
                 raise TerminalError("Direct imagination is not finite", reason="non_finite_plan")
             return {"plan": plan, "diagnostics": summary}
 
-        result = ctx.record(self.ACTIVITY_KIND, request, compute, fingerprint=fp, cost=self.cost)
+        result = self._record(ctx, self.ACTIVITY_KIND, request, compute, fp, numerics, self.cost)
         plan = result["plan"]
         plan_sha = sha256_hex(plan)
         output = {
@@ -1097,10 +1628,14 @@ class IntactProposerExecutor:
         }
         if self.echo_info:
             output[self.info_param] = info
+        if info_sources is not None:
+            output["info_sources"] = info_sources
+        if model_node is not None:
+            output["model_input"] = model_node
         return output
 
 
-class IntactVerifierExecutor:
+class IntactVerifierExecutor(_IntactModelExecutor):
     """System-2 executor: the JEPA verifier energy of one plan, as an activity.
 
     The plan comes from ``ctx.params[plan_field]`` or else from the single completed input
@@ -1116,17 +1651,24 @@ class IntactVerifierExecutor:
     never-retried ``TerminalError`` (``"bad_inputs"`` / ``"model_not_eval"``), as does an
     INTACT ``ValueError``/``KeyError``/``IndexError`` while scoring.
 
+    Observation lookup, ``sources``, :class:`ModelHandle` models, ``model_input``/
+    ``models`` and ``fingerprint_mode`` behave exactly as for
+    :class:`IntactProposerExecutor` (ambiguous observations and ignored model inputs fail
+    the node before any model call).
+
     Output: ``energy`` (float, the exact float32 value), ``plan``, ``plan_sha256``,
     ``final_answer`` (= ``plan_sha256``), ``anchor`` (copied from the proposer or params),
-    ``proposer`` (input node id or ``None``), ``checkpoint``.  ``model_calls`` counts actual
-    ``get_cost`` invocations (misses that passed validation).
+    ``proposer`` (input node id or ``None``), ``checkpoint``; plus ``info_sources`` with
+    ``sources`` and ``model_input`` (the input id) with ``model_input``.  ``model_calls``
+    counts actual ``get_cost`` invocations (misses that passed validation).
     """
 
     ACTIVITY_KIND = "intact.energy"
+    __doc__ = (__doc__ or "") + "\n    Shared contract:\n" + (_IntactModelExecutor.__doc__ or "")
 
     def __init__(
         self,
-        model: Any,
+        model: Any = None,
         *,
         plan_field: str = "plan",
         info_param: str = "info",
@@ -1134,12 +1676,14 @@ class IntactVerifierExecutor:
         sdpa_backend: str = "math",
         batched: bool = False,
         cost: float = 1.0,
+        sources: InfoSources | None = None,
+        model_input: str | None = None,
+        models: ModelStore | None = None,
+        fingerprint_mode: str = "strict",
     ) -> None:
-        if getattr(model, "training", False):
-            raise ValueError("model must be in eval mode")
+        self._bind_model(model, model_input, models, sources, fingerprint_mode, info)
         if sdpa_backend not in SDPA_BACKENDS:
             raise ValueError(f"sdpa_backend must be one of {SDPA_BACKENDS}")
-        self.model = model
         self.plan_field = plan_field
         self.info_param = info_param
         self.default_info = dict(info) if info is not None else None
@@ -1147,6 +1691,12 @@ class IntactVerifierExecutor:
         self.batched = bool(batched)
         self.cost = _activity_cost(cost)
         self.model_calls = 0
+
+    def _require(self, model: Any) -> None:
+        if getattr(model, "training", False):
+            raise ValueError("model must be in eval mode")
+        if not callable(getattr(model, "get_cost", None)):
+            raise TypeError("model lacks INTACT's JEPA.get_cost")
 
     def _plan_source(self, ctx: Context) -> tuple[Any, str | None, Mapping[str, Any] | None]:
         plan = ctx.params.get(self.plan_field)
@@ -1171,20 +1721,21 @@ class IntactVerifierExecutor:
         plan, proposer, source = self._plan_source(ctx)
         if not is_tensor(plan) or plan.ndim != 3 or plan.size(0) != 1:
             raise TerminalError(f"node {ctx.node_id}: plan must be a [1,H,A] tensor", reason="bad_plan")
-        info = _info_from(ctx, self.info_param, self.default_info)
-        _check_eval(self.model, ctx.node_id)
+        info, info_sources = self._observation(ctx)
+        model, identity, model_node = self._model_for(ctx)
+        _check_eval(model, ctx.node_id)
         _check_observation(info, ctx.node_id, require=("pixels", "goal"), single_env=True)
         anchor = ctx.params.get("anchor", source.get("anchor", False) if source else False)
         if type(anchor) is not bool:
             raise TerminalError("anchor flag must be a bool", reason="bad_params")
         request = {"op": "get_cost", "info": info, "plan": plan, "batched": self.batched}
-        fp = intact_fingerprint(self.model, info, sdpa_backend=self.sdpa_backend)
+        fp, numerics = self._fingerprints(ctx, identity, info)
 
         def compute() -> dict:
             self.model_calls += 1
             with sdpa_context(self.sdpa_backend):
                 try:
-                    energy = per_env_energy(self.model, info, plan, batched=self.batched)
+                    energy = per_env_energy(model, info, plan, batched=self.batched)
                 except FloatingPointError as exc:
                     raise TerminalError(str(exc), reason="non_finite_energy") from exc
                 except (ValueError, KeyError, IndexError) as exc:
@@ -1193,9 +1744,9 @@ class IntactVerifierExecutor:
                     ) from exc
             return {"energy": float(energy.reshape(()).item())}
 
-        result = ctx.record(self.ACTIVITY_KIND, request, compute, fingerprint=fp, cost=self.cost)
+        result = self._record(ctx, self.ACTIVITY_KIND, request, compute, fp, numerics, self.cost)
         plan_sha = sha256_hex(plan)
-        return {
+        output = {
             "energy": result["energy"],
             "plan": plan,
             "plan_sha256": plan_sha,
@@ -1204,6 +1755,115 @@ class IntactVerifierExecutor:
             "proposer": proposer,
             "checkpoint": fp["checkpoint"],
         }
+        if info_sources is not None:
+            output["info_sources"] = info_sources
+        if model_node is not None:
+            output["model_input"] = model_node
+        return output
+
+
+class IntactPlanNoiseExecutor:
+    """A pure sample node: one recorded Direct plan plus keyed Gaussian noise.
+
+    The node's single completed input carrying ``plan_field`` (normally an
+    :class:`IntactProposerExecutor` node without noise) supplies the base plan; the output
+    plan is ``base + std * randn(base.shape)`` drawn on CPU from a ``torch.Generator``
+    seeded by ``ctx.rng(["plan_noise", noise_material]).getrandbits(63)`` -- or by the
+    address-keyed stream ``ctx.rng([...], address=True)`` when the node declares an address,
+    so a re-created node at the same address draws the same noise.  ``std`` is the param
+    ``noise_std`` (finite, >= 0) or else the constructor default; ``noise_material`` is the
+    param of that name (default ``""``).
+
+    The executor holds no model, records no activity and makes no model call: it is a
+    function of its input, its params and its ``ctx.rng`` stream, so a pool of K samples
+    costs the one actor call of the base node, and re-drawing one sample (a counterfactual
+    ``resample_seeds``) costs none.  Its bits depend on torch's CPU ``randn`` for the given
+    seed, which the runner cannot pin (no activity): replay within one torch build is exact,
+    and a pinned-replay counterfactual under a torch whose generator differs fails closed
+    as a :class:`~jepadag.runner.CounterfactualViolation` rather than silently differing.
+
+    The node fails terminally with ``"bad_inputs"`` unless exactly one completed input
+    carries a plan, ``"bad_plan"`` if it is not a floating-point tensor, ``"bad_params"``
+    for a bad ``noise_std`` and ``"non_finite_plan"`` for a non-finite result.
+
+    Output: ``plan``, ``plan_sha256``, ``final_answer`` (= ``plan_sha256``), ``anchor``
+    (always ``False``: a noisy sample is never the reference), ``base`` (``{"node": input
+    id, "plan_sha256": sha of the base plan}``), ``noise`` (``{"std", "seed", "keyed_by":
+    "address" | "node"}``), the base's ``pairing``, ``horizon`` and ``checkpoint`` when it
+    has them, and the base's observation under ``info_param`` when ``echo_info`` is set and
+    the base carries one.
+    """
+
+    def __init__(
+        self,
+        *,
+        noise_std: float | None = None,
+        plan_field: str = "plan",
+        info_param: str = "info",
+        echo_info: bool = False,
+    ) -> None:
+        self.noise_std = None if noise_std is None else self._std(noise_std, ValueError)
+        self.plan_field = plan_field
+        self.info_param = info_param
+        self.echo_info = bool(echo_info)
+
+    @staticmethod
+    def _std(value: Any, error: type) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            if error is TerminalError:
+                raise TerminalError("param 'noise_std' must be a finite number >= 0", reason="bad_params")
+            raise ValueError("noise_std must be a finite number >= 0")
+        return float(value)
+
+    def __call__(self, ctx: Context) -> dict:
+        """Execute one sample node (see the class docstring for the contract)."""
+        torch = _torch()
+        carriers = [
+            (node_id, output)
+            for node_id, output in ctx.completed_inputs().items()
+            if isinstance(output, Mapping) and output.get(self.plan_field) is not None
+        ]
+        if len(carriers) != 1:
+            raise TerminalError(
+                f"node {ctx.node_id}: expected exactly one input carrying {self.plan_field!r}, "
+                f"found {len(carriers)}",
+                reason="bad_inputs",
+            )
+        base_id, base = carriers[0]
+        base_plan = base[self.plan_field]
+        if not is_tensor(base_plan) or not base_plan.is_floating_point():
+            raise TerminalError(
+                f"node {ctx.node_id}: the base plan must be a floating-point tensor", reason="bad_plan"
+            )
+        std = ctx.params.get("noise_std", self.noise_std)
+        if std is None:
+            raise TerminalError("no 'noise_std' in params or executor default", reason="bad_params")
+        std = self._std(std, TerminalError)
+        material = ["plan_noise", ctx.params.get("noise_material", "")]
+        by_address = ctx.address is not None
+        rng = ctx.rng(material, address=True) if by_address else ctx.rng(material)
+        seed = rng.getrandbits(63)
+        base_plan = base_plan.detach().to("cpu")
+        generator = torch.Generator().manual_seed(seed)
+        plan = base_plan + std * torch.randn(base_plan.shape, generator=generator, dtype=base_plan.dtype)
+        if not torch.isfinite(plan).all():
+            raise TerminalError("noisy plan is not finite", reason="non_finite_plan")
+        plan_sha = sha256_hex(plan)
+        output = {
+            "plan": plan,
+            "plan_sha256": plan_sha,
+            "final_answer": plan_sha,
+            "anchor": False,
+            "base": {"node": base_id, "plan_sha256": sha256_hex(base_plan)},
+            "noise": {"std": std, "seed": seed, "keyed_by": "address" if by_address else "node"},
+        }
+        for name in ("pairing", "horizon", "checkpoint"):
+            if base.get(name) is not None:
+                output[name] = base[name]
+        if self.echo_info and base.get(self.info_param) is not None:
+            output[self.info_param] = base[self.info_param]
+        return output
 
 
 # =========================================================================== selector
@@ -1219,6 +1879,10 @@ class GuardedSelect(EnergyAnchored):
     other value raises ``ValueError``) and stays in ``params`` so the identity is
     rebuildable by :func:`jepadag.selectors.selector_from_spec`.  The answer ``key``
     defaults to ``plan_sha256`` (what :class:`IntactVerifierExecutor` outputs).
+    ``anchor_by`` and ``on_missing_anchor`` are passed through to
+    :class:`~jepadag.selectors.EnergyAnchored` (re-scored copies of the reference as one
+    anchor; fail instead of promoting the first candidate); at their defaults the params
+    and identity are unchanged.
     """
 
     name = "intact_guarded_select"
@@ -1231,6 +1895,8 @@ class GuardedSelect(EnergyAnchored):
         anchor_field: str = "anchor",
         norm: str | None = None,
         tie_break: str = "lowest_order",
+        anchor_by: str = "flag",
+        on_missing_anchor: str = "first",
     ) -> None:
         if isinstance(margin, bool) or not isinstance(margin, (int, float)) or margin != 0:
             raise ValueError("GuardedSelect fixes margin=0 (use EnergyAnchored for other margins)")
@@ -1241,6 +1907,8 @@ class GuardedSelect(EnergyAnchored):
             anchor_field=anchor_field,
             norm=norm,
             tie_break=tie_break,
+            anchor_by=anchor_by,
+            on_missing_anchor=on_missing_anchor,
         )
 
 

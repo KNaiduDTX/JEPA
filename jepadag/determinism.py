@@ -15,6 +15,14 @@
   ``sha256(canonical([run_seed, node_id, material]))`` -- per-node, per-purpose streams
   with no shared state (Guarded A's persistent generator couples every solve to every
   earlier one; keyed streams cannot).
+* :func:`rng_for_address` keys a stream by a declared *logical address* instead of a node
+  id: ``sha256(canonical([run_seed, {"address": address}, material]))``.  The same
+  ``(run_seed, address, material)`` gives the same stream wherever, and at whatever
+  generation, the node that draws from it is created.
+* :func:`invariance_probe` runs caller-built variants of one computation (batch size,
+  thread count, attention kernel, ...) and reports which are byte-identical to a
+  reference.  It certifies invariance over the listed variants on this machine and
+  nothing else.
 
 Standard library only.  Torch information is included in a fingerprint only when
 explicitly requested (``include_torch=True``), so a fingerprint -- and every content
@@ -29,10 +37,10 @@ import hashlib
 import platform
 import random
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from ._version import __version__
-from .canonical import canonical_bytes, to_canonical
+from .canonical import canonical_bytes, sha256_hex, to_canonical
 
 __all__ = [
     "PURE",
@@ -46,6 +54,9 @@ __all__ = [
     "is_exact_regime",
     "seed_for",
     "rng_for",
+    "seed_for_address",
+    "rng_for_address",
+    "invariance_probe",
 ]
 
 PURE = "pure"
@@ -187,3 +198,79 @@ def rng_for(run_seed: Any, node_id: str, material: Any = None) -> random.Random:
     """
     return random.Random(seed_for(run_seed, node_id, material))
 
+
+
+def seed_for_address(run_seed: Any, address: Any, material: Any = None) -> int:
+    """Return the 256-bit integer
+    ``sha256(canonical([run_seed, {"address": address}, material]))``.
+
+    ``address`` is any canonical value other than ``None`` (a declared logical address
+    such as ``["token", 37]``).  Wrapping it in ``{"address": ...}`` separates this
+    namespace from :func:`seed_for`: a node id is a string, so no ``(run_seed, node_id,
+    material)`` triple hashes the same bytes as an address-keyed one.  Equal parts give
+    equal seeds on every platform and Python version.  Raises ``ValueError`` for a
+    ``None`` address and :class:`~jepadag.canonical.SerializationError` for a
+    non-canonical part.
+    """
+    if address is None:
+        raise ValueError("an address-keyed seed needs an address (got None)")
+    digest = hashlib.sha256(canonical_bytes([run_seed, {"address": address}, material])).digest()
+    return int.from_bytes(digest, "big")
+
+
+def rng_for_address(run_seed: Any, address: Any, material: Any = None) -> random.Random:
+    """Return a *fresh* ``random.Random`` seeded with :func:`seed_for_address`.
+
+    The same ``(run_seed, address, material)`` always yields the same stream, whichever
+    node draws from it and at whatever generation that node was created.  Nothing here
+    checks that an address is used by one node only: two nodes that draw with the same
+    address and material get the same stream.
+    """
+    return random.Random(seed_for_address(run_seed, address, material))
+
+
+def invariance_probe(
+    variants: Mapping[str, Callable[[], Any]], *, reference: str | None = None
+) -> dict:
+    """Run each named thunk once and compare canonical output bytes with a reference.
+
+    ``variants`` maps a name to a zero-argument callable; the caller builds the
+    perturbations (batch size or composition, thread count, SDPA kernel, device, ...) into
+    the thunks.  ``reference`` names the variant to compare against (default: the first
+    one in mapping order).  Thunks run in mapping order, once each.  Returns the
+    certificate::
+
+        {"reference": name,
+         "variants": {name: {"sha256": hex, "identical": bool}, ...},
+         "invariant": bool}        # True iff every variant is byte-identical
+
+    The certificate is a canonical value, so it can be logged or put in an activity's
+    ``numerics``.  It certifies invariance **only** over the listed variants, for one
+    execution of each, on this machine and library build: it says nothing about
+    perturbations that were not listed, about other hardware, or about run-to-run
+    nondeterminism of a single variant (use :func:`probe` for that).  It measures no
+    numeric distance; ``identical`` is a bitwise verdict on canonical bytes.
+
+    Raises ``ValueError`` for an empty mapping, a non-str or empty name, or an unknown
+    ``reference``; ``TypeError`` for a non-callable variant;
+    :class:`~jepadag.canonical.SerializationError` for a non-canonical output.  Exceptions
+    raised by a thunk propagate.
+    """
+    if not isinstance(variants, Mapping) or not variants:
+        raise ValueError("invariance_probe needs a non-empty mapping of variants")
+    names = list(variants)
+    for name in names:
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"variant names must be non-empty str, got {name!r}")
+        if not callable(variants[name]):
+            raise TypeError(f"variant {name!r} is not callable")
+    ref = names[0] if reference is None else reference
+    if ref not in variants:
+        raise ValueError(f"unknown reference variant {ref!r}")
+    digests = {name: sha256_hex(variants[name]()) for name in names}
+    rows = {name: {"sha256": digests[name], "identical": digests[name] == digests[ref]} for name in names}
+    return {
+        "reference": ref,
+        "variants": rows,
+        "invariant": all(row["identical"] for row in rows.values()),
+    }

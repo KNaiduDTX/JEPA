@@ -26,6 +26,12 @@ Conventions shared with :mod:`jepadag.selectors`: answers are compared as text
 ``"13"`` agree); ``norm`` names a registered normalizer; ``judge_equiv(a, b)`` receives
 the two answer *texts* (unnormalized) and returns whether they are equivalent.
 
+:func:`classify_s2_failure` is the counterpart for energy-ranking merges (the LLM-S1 /
+JEPA-S2 configuration), where a wrong merge is a verifier *ranking* failure rather than a
+vote dilution: it reports, exactly from the recorded energies, whether no candidate was
+correct, the verifier mis-ranked a correct one, a margin blocked a correct rescue, a
+wrong anchor was retained, or the policy abstained.
+
 Standard-library only; imports nothing from jepadag but :mod:`jepadag.selectors`.
 """
 
@@ -37,12 +43,17 @@ from math import factorial
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from .selectors import (
+    Abstention,
+    ArgminEnergy,
     Candidate,
+    EnergyAnchored,
     MajorityVote,
     Selection,
     Selector,
+    ThresholdAccept,
     canonical_json,
     get_normalizer,
+    order_candidates,
 )
 
 __all__ = [
@@ -53,10 +64,16 @@ __all__ = [
     "distinct_orderings",
     "count_distinct_orderings",
     "numeric_judge",
+    "S2_FAILURE_KINDS",
+    "classify_s2_failure",
 ]
 
 #: Every value :attr:`DilutionClass.kind` can take.
 DILUTION_KINDS = ("none", "strict_plurality", "tie_break", "normalization_artifact", "policy_override")
+
+#: Every value the ``kind`` of :func:`classify_s2_failure` can take.
+S2_FAILURE_KINDS = ("none", "no_correct", "mis_rank", "margin_blocked", "anchor_retained_wrong",
+                    "abstained")
 
 #: Default cap on the number of distinct orderings enumerated per run.
 MAX_ORDERINGS = 1_000_000
@@ -427,3 +444,122 @@ def audit_runs(runs: Iterable[Any], *, norm: str | None = None, judge_equiv: Jud
     summary["tie_share"] = Fraction(counts["tie_break"], dilutions) if dilutions else None
     summary["expected_rescued_under_relabel"] = rescued
     return summary
+
+
+# ------------------------------------------------------------- S2 failure taxonomy
+
+
+def classify_s2_failure(candidates: Iterable[Candidate], selector: Selector, gold: Any, *,
+                        judge: Judge | None = None) -> dict[str, Any]:
+    """Classify one energy-ranked merge exactly, from the recorded candidates alone.
+
+    Supported selectors: :class:`~jepadag.selectors.ArgminEnergy`,
+    :class:`~jepadag.selectors.EnergyAnchored` (and subclasses) and
+    :class:`~jepadag.selectors.ThresholdAccept`; any other selector raises ``ValueError``.
+    A candidate is *correct* iff ``judge(answer_text, gold_text)`` when a judge is given,
+    else iff its normalized answer equals normalized ``gold`` under ``selector``.
+    ``gold`` must not be ``None``.  The selector is re-evaluated on the pool (zero model
+    calls); malformed pools raise as they would in the merge.
+
+    ``kind`` (one of :data:`S2_FAILURE_KINDS`), decided in this order:
+
+    1. ``"abstained"``  -- the selector abstained (``gold_present`` says whether a correct
+       candidate was available);
+    2. ``"none"``       -- the selected candidate is correct;
+    3. ``"no_correct"`` -- no candidate is correct (the proposers failed, not the verifier);
+    4. for an anchored selector that kept its anchor (the anchor is wrong here):
+       ``"margin_blocked"`` if the best alternative is correct and has strictly lower
+       energy than the anchor, i.e. the same pool with ``margin = 0`` would have selected
+       a correct candidate and only the margin test ``E_alt < E_anchor - margin`` (exact
+       rational arithmetic) stopped it; otherwise ``"anchor_retained_wrong"``;
+       for :class:`ThresholdAccept` whose ``"anchor"`` fallback chose a wrong anchor:
+       ``"anchor_retained_wrong"``;
+    5. ``"mis_rank"``   -- otherwise: a wrong candidate was selected on its energy although
+       a correct one was in the pool (the verifier ranked a wrong candidate first, or an
+       anchored override replaced the anchor by a wrong alternative; ``anchor_correct``
+       tells whether that anchor was correct).
+
+    The returned dict is JSON-safe: ``kind``, ``selector`` (name), ``selector_identity``,
+    ``n_candidates``, ``selected_id`` (None when abstained), ``selected_correct``,
+    ``gold_present``, ``correct_ids`` (declared order), ``energies``,
+    ``ranking`` (all ids by (energy, decision order): the order the selector's energy
+    comparisons induce), ``best_correct_id`` / ``best_correct_rank`` (1-based position in
+    ``ranking`` of the best-ranked correct candidate) / ``best_correct_energy`` (all None
+    when no candidate is correct), ``selected_rank``, and -- for anchored selectors --
+    ``anchor``, ``anchor_correct``, ``anchor_energy``, ``margin``, ``overridden``,
+    ``best_alternative``, ``margin_test`` (``{"lhs": E_alt, "threshold": "p/q"}`` with the
+    exact threshold ``E_anchor - margin``, or None without alternatives); for
+    :class:`ThresholdAccept` -- ``tau``, ``accepted``, ``fallback``, ``fallback_used``.
+    """
+    if not isinstance(selector, (ArgminEnergy, EnergyAnchored, ThresholdAccept)):
+        raise ValueError(f"classify_s2_failure supports ArgminEnergy, EnergyAnchored and "
+                         f"ThresholdAccept, not {type(selector).__name__}")
+    if gold is None:
+        raise ValueError("gold must not be None")
+    ordered = order_candidates(candidates)
+    outcome = selector.select_or_abstain(ordered)
+    basis = outcome.basis
+    energies: dict[str, float] = dict(basis["energies"])
+    correct = {c.id: _correct_text(selector, selector.answer_text(
+        selector.raw_answer(c.output, c.id)), gold, judge) for c in ordered}
+    correct_ids = [c.id for c in ordered if correct[c.id]]
+    decision = [c.id for c in (ordered if selector.tie_break == "lowest_order" else ordered[::-1])]
+    place = {cid: index for index, cid in enumerate(decision)}
+    ranking = sorted(decision, key=lambda cid: (energies[cid], place[cid]))
+    rank_of = {cid: index + 1 for index, cid in enumerate(ranking)}
+    best_correct = min(correct_ids, key=rank_of.__getitem__) if correct_ids else None
+
+    abstained = isinstance(outcome, Abstention)
+    selected = None if abstained else outcome.chosen_id
+    report: dict[str, Any] = {
+        "kind": "none",
+        "selector": selector.name,
+        "selector_identity": selector.identity,
+        "n_candidates": len(ordered),
+        "selected_id": selected,
+        "selected_correct": bool(selected is not None and correct[selected]),
+        "selected_rank": None if selected is None else rank_of[selected],
+        "gold_present": bool(correct_ids),
+        "correct_ids": correct_ids,
+        "energies": energies,
+        "ranking": ranking,
+        "best_correct_id": best_correct,
+        "best_correct_rank": None if best_correct is None else rank_of[best_correct],
+        "best_correct_energy": None if best_correct is None else energies[best_correct],
+    }
+    anchored = isinstance(selector, EnergyAnchored)
+    kept_anchor = False
+    margin_free_rescue = False
+    if anchored:
+        anchor, best_alt = basis["anchor"], basis["best_alternative"]
+        threshold = Fraction(basis["anchor_energy"]) - Fraction(basis["margin"])
+        report.update({
+            "anchor": anchor,
+            "anchor_correct": correct[anchor],
+            "anchor_energy": basis["anchor_energy"],
+            "margin": basis["margin"],
+            "overridden": basis["overridden"],
+            "best_alternative": best_alt,
+            "margin_test": None if best_alt is None else
+            {"lhs": energies[best_alt], "threshold": str(threshold)},
+        })
+        kept_anchor = not basis["overridden"]
+        margin_free_rescue = (best_alt is not None and correct[best_alt]
+                              and Fraction(energies[best_alt]) < Fraction(basis["anchor_energy"]))
+    elif isinstance(selector, ThresholdAccept):
+        report.update({"tau": basis["tau"], "accepted": basis["accepted"],
+                       "fallback": basis["fallback"], "fallback_used": basis["fallback_used"]})
+        kept_anchor = (not abstained and basis["fallback"] == "anchor" and basis["fallback_used"])
+
+    if abstained:
+        report["kind"] = "abstained"
+        report["reason"] = outcome.reason
+    elif report["selected_correct"]:
+        report["kind"] = "none"
+    elif not correct_ids:
+        report["kind"] = "no_correct"
+    elif kept_anchor:
+        report["kind"] = "margin_blocked" if margin_free_rescue else "anchor_retained_wrong"
+    else:
+        report["kind"] = "mis_rank"
+    return report

@@ -1,0 +1,3245 @@
+{
+ "about": "Raw event logs written by jepadag 0.1.0 (log format jepadag.log/1, commit ba06755). Never regenerate: later versions must fold and verify these bytes unchanged.",
+ "format": "jepadag.log/1",
+ "runs": {
+  "counterfactual": {
+   "digest": "874ede439d2fceb22dad500b112a526784fcf2e21d3dae34efa2f394bffc613c",
+   "events": [
+    {
+     "hash": "6fdfa16ab2c17d2044821dc21c8a8c78692a5aa0be3ae9193b82463b6759d65b",
+     "node_id": null,
+     "payload": {
+      "counterfactual": {
+       "affected": [
+        "prop_02.g0"
+       ],
+       "cone": [
+        "phi.g2",
+        "prop_02.g0",
+        "wm_02.g1"
+       ],
+       "inherited": {
+        "remove": [],
+        "replace_outputs": []
+       },
+       "pinned_mode": "replay",
+       "remove": [
+        "prop_02.g0"
+       ],
+       "replace_executors": {},
+       "replace_outputs": {},
+       "resample": [],
+       "reuse_unchanged": false,
+       "source_digest": "1f2b2bd7124bcb9c0264caa7e02239eda03545b8071c5132cd0f49955511511c",
+       "source_run_id": "run-2c6a9ca0492496cf"
+      },
+      "format": "jepadag.log/1",
+      "max_retries": 1,
+      "mode": "counterfactual",
+      "run_seed": 0,
+      "seeds": [
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_00",
+        "kind": "prop",
+        "params": {
+         "anchor": true,
+         "index": 0
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_01",
+        "kind": "prop",
+        "params": {
+         "anchor": false,
+         "index": 1
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_02",
+        "kind": "prop",
+        "params": {
+         "anchor": false,
+         "index": 2
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_03",
+        "kind": "prop",
+        "params": {
+         "anchor": false,
+         "index": 3
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_04",
+        "kind": "prop",
+        "params": {
+         "anchor": false,
+         "index": 4
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_00"
+        ],
+        "key": "wm_00",
+        "kind": "wm",
+        "params": {
+         "index": 0,
+         "proposal": "prop_00"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_01"
+        ],
+        "key": "wm_01",
+        "kind": "wm",
+        "params": {
+         "index": 1,
+         "proposal": "prop_01"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_02"
+        ],
+        "key": "wm_02",
+        "kind": "wm",
+        "params": {
+         "index": 2,
+         "proposal": "prop_02"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_03"
+        ],
+        "key": "wm_03",
+        "kind": "wm",
+        "params": {
+         "index": 3,
+         "proposal": "prop_03"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_04"
+        ],
+        "key": "wm_04",
+        "kind": "wm",
+        "params": {
+         "index": 4,
+         "proposal": "prop_04"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": true,
+        "inputs": [
+         "wm_00",
+         "wm_01",
+         "wm_02",
+         "wm_03",
+         "wm_04"
+        ],
+        "key": "phi",
+        "kind": "phi",
+        "params": {
+         "min_valid": 1,
+         "selector": {
+          "identity": "958e796a3a02bb36965229b43971b626e297e0d82908ac23af77991ea7e84883",
+          "name": "energy_anchored",
+          "params": {
+           "anchor_field": "anchor",
+           "energy_field": "energy",
+           "key": "final_answer",
+           "margin": 0.5,
+           "norm": null,
+           "tie_break": "lowest_order"
+          },
+          "tie_break": "lowest_order",
+          "version": "1"
+         },
+         "validity": {
+          "finite_fields": [
+           "energy"
+          ],
+          "required_fields": [
+           "final_answer"
+          ],
+          "timeout_field": null
+         }
+        },
+        "type": "node"
+       }
+      ],
+      "terminal": null,
+      "version": "0.1.0"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 0,
+     "type": "RUN_STARTED"
+    },
+    {
+     "hash": "1e9cd6484f90a7e455729ff780cc3839d827ef93349c97e006a137d55f67f62e",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_00",
+      "kind": "prop",
+      "params": {
+       "anchor": true,
+       "index": 0
+      }
+     },
+     "prev_hash": "6fdfa16ab2c17d2044821dc21c8a8c78692a5aa0be3ae9193b82463b6759d65b",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 1,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "72d604b295a6e96992b1d5d48b573e454f59b77fc6e2d035644eebd70c716d4c",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_01",
+      "kind": "prop",
+      "params": {
+       "anchor": false,
+       "index": 1
+      }
+     },
+     "prev_hash": "1e9cd6484f90a7e455729ff780cc3839d827ef93349c97e006a137d55f67f62e",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 2,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "4e5d13f4cc8ded96632564070fc097701121a96c4087fea23b1d438d6239edfd",
+     "node_id": "prop_02.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_02",
+      "kind": "prop",
+      "params": {
+       "anchor": false,
+       "index": 2
+      }
+     },
+     "prev_hash": "72d604b295a6e96992b1d5d48b573e454f59b77fc6e2d035644eebd70c716d4c",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 3,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "0d7412f08f7f19d30c74c4d9cd097f2f8ade3bde412224fba7f7f5a38b1a7b45",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_03",
+      "kind": "prop",
+      "params": {
+       "anchor": false,
+       "index": 3
+      }
+     },
+     "prev_hash": "4e5d13f4cc8ded96632564070fc097701121a96c4087fea23b1d438d6239edfd",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 4,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "3972dc9a05a35c2bd616f7724709f53f03b8bcb0de2d8936064089203fa23706",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_04",
+      "kind": "prop",
+      "params": {
+       "anchor": false,
+       "index": 4
+      }
+     },
+     "prev_hash": "0d7412f08f7f19d30c74c4d9cd097f2f8ade3bde412224fba7f7f5a38b1a7b45",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 5,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "bfe464c4ac6be7189bd07431f6901acc229a31c08c6a69bd92e794215943d067",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_00.g0"
+      ],
+      "join": null,
+      "key": "wm_00",
+      "kind": "wm",
+      "params": {
+       "index": 0,
+       "proposal": "prop_00"
+      }
+     },
+     "prev_hash": "3972dc9a05a35c2bd616f7724709f53f03b8bcb0de2d8936064089203fa23706",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 6,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "7b63ad71f1a0763bbdc704e82407a00b9bc53cbe772ea8dc02e82ad0ca831d9b",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_01.g0"
+      ],
+      "join": null,
+      "key": "wm_01",
+      "kind": "wm",
+      "params": {
+       "index": 1,
+       "proposal": "prop_01"
+      }
+     },
+     "prev_hash": "bfe464c4ac6be7189bd07431f6901acc229a31c08c6a69bd92e794215943d067",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 7,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "9493eb6e23a05607e24f2b5922c4fe97a1ce2264145a4609fa4d5f7c02f2088d",
+     "node_id": "wm_02.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_02.g0"
+      ],
+      "join": null,
+      "key": "wm_02",
+      "kind": "wm",
+      "params": {
+       "index": 2,
+       "proposal": "prop_02"
+      }
+     },
+     "prev_hash": "7b63ad71f1a0763bbdc704e82407a00b9bc53cbe772ea8dc02e82ad0ca831d9b",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 8,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "2bf989e4b25e064b795f3592ba9b7920d2a5336a12bee9adb90e64e39f543845",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_03.g0"
+      ],
+      "join": null,
+      "key": "wm_03",
+      "kind": "wm",
+      "params": {
+       "index": 3,
+       "proposal": "prop_03"
+      }
+     },
+     "prev_hash": "9493eb6e23a05607e24f2b5922c4fe97a1ce2264145a4609fa4d5f7c02f2088d",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 9,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "c7a3b8de57b549157b6fd3ef575ffbcc50d900ae29ec5f227a0bd794ebf2bdc2",
+     "node_id": "wm_04.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_04.g0"
+      ],
+      "join": null,
+      "key": "wm_04",
+      "kind": "wm",
+      "params": {
+       "index": 4,
+       "proposal": "prop_04"
+      }
+     },
+     "prev_hash": "2bf989e4b25e064b795f3592ba9b7920d2a5336a12bee9adb90e64e39f543845",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 10,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "f7fd36593f42251a84c936cf331010f901b6b81157933aaa0f376e7397acab19",
+     "node_id": "phi.g2",
+     "payload": {
+      "allow_failed_inputs": true,
+      "creator": null,
+      "generation": 2,
+      "inputs": [
+       "wm_00.g1",
+       "wm_01.g1",
+       "wm_02.g1",
+       "wm_03.g1",
+       "wm_04.g1"
+      ],
+      "join": null,
+      "key": "phi",
+      "kind": "phi",
+      "params": {
+       "min_valid": 1,
+       "selector": {
+        "identity": "958e796a3a02bb36965229b43971b626e297e0d82908ac23af77991ea7e84883",
+        "name": "energy_anchored",
+        "params": {
+         "anchor_field": "anchor",
+         "energy_field": "energy",
+         "key": "final_answer",
+         "margin": 0.5,
+         "norm": null,
+         "tie_break": "lowest_order"
+        },
+        "tie_break": "lowest_order",
+        "version": "1"
+       },
+       "validity": {
+        "finite_fields": [
+         "energy"
+        ],
+        "required_fields": [
+         "final_answer"
+        ],
+        "timeout_field": null
+       }
+      }
+     },
+     "prev_hash": "c7a3b8de57b549157b6fd3ef575ffbcc50d900ae29ec5f227a0bd794ebf2bdc2",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 11,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "a6a11485a31ce054c81caf507fa6629f199953ada091f4eb1dbedd128fb9cc70",
+     "node_id": "prop_02.g0",
+     "payload": {
+      "origin": "counterfactual",
+      "reason": "removed"
+     },
+     "prev_hash": "f7fd36593f42251a84c936cf331010f901b6b81157933aaa0f376e7397acab19",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 12,
+     "type": "NODE_REMOVED"
+    },
+    {
+     "hash": "fdbab9e7b226820698b56975be0bf8c0db7df11c6948755cf33224ee748f5cc8",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "b1a421c595d7e9d5c5a11a9218a4ff4a8c8fa6c11f89d3a2f1d54c1155613901",
+      "kind": "proposal",
+      "origin_run_id": "run-2c6a9ca0492496cf",
+      "request": {
+       "key": "prop_00",
+       "params": {
+        "anchor": true,
+        "index": 0
+       }
+      },
+      "result": 5,
+      "source_cost": 0.002,
+      "source_run_id": "run-2c6a9ca0492496cf"
+     },
+     "prev_hash": "a6a11485a31ce054c81caf507fa6629f199953ada091f4eb1dbedd128fb9cc70",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 13,
+     "type": "ACTIVITY_PINNED"
+    },
+    {
+     "hash": "fab0e391ddcebcb10fe5f92b845e8f4ca8cb0fddafa6f8b91e6f749e037124e8",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "pinned_replay",
+      "seed": 0
+     },
+     "prev_hash": "fdbab9e7b226820698b56975be0bf8c0db7df11c6948755cf33224ee748f5cc8",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 14,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "71e494a98ee29abf8a74f1439664f6eb581b2aee2388a178a251bf193533c588",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "key": "b1a421c595d7e9d5c5a11a9218a4ff4a8c8fa6c11f89d3a2f1d54c1155613901",
+      "kind": "proposal",
+      "origin": "pinned"
+     },
+     "prev_hash": "fab0e391ddcebcb10fe5f92b845e8f4ca8cb0fddafa6f8b91e6f749e037124e8",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 15,
+     "type": "ACTIVITY_REPLAYED"
+    },
+    {
+     "hash": "b85c47f404a1ec5feb0ec1e2b7231c591628d04df4977881d52e70b51dc3a257",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "added": [],
+      "origin": "pinned_replay",
+      "output": {
+       "anchor": true,
+       "final_answer": 5
+      }
+     },
+     "prev_hash": "71e494a98ee29abf8a74f1439664f6eb581b2aee2388a178a251bf193533c588",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 16,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "dca825c7aea63f2351e13ff21389a75a73b31bd5a90193a97f3226b7a7daf2df",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "01a744aff02cff935d8333604225db9ce209bc544e248d34a1ffd9bbec6a2e3b",
+      "kind": "proposal",
+      "origin_run_id": "run-2c6a9ca0492496cf",
+      "request": {
+       "key": "prop_01",
+       "params": {
+        "anchor": false,
+        "index": 1
+       }
+      },
+      "result": 5,
+      "source_cost": 0.002,
+      "source_run_id": "run-2c6a9ca0492496cf"
+     },
+     "prev_hash": "b85c47f404a1ec5feb0ec1e2b7231c591628d04df4977881d52e70b51dc3a257",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 17,
+     "type": "ACTIVITY_PINNED"
+    },
+    {
+     "hash": "b894076bdec6e4b67c114d289c0fd40d5b213a82f34815847c098e2170a58512",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "pinned_replay",
+      "seed": 0
+     },
+     "prev_hash": "dca825c7aea63f2351e13ff21389a75a73b31bd5a90193a97f3226b7a7daf2df",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 18,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "ec9b97bbe5f34e7066e42970ce68b7979d4b520428c375caea92971c8784e46f",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "key": "01a744aff02cff935d8333604225db9ce209bc544e248d34a1ffd9bbec6a2e3b",
+      "kind": "proposal",
+      "origin": "pinned"
+     },
+     "prev_hash": "b894076bdec6e4b67c114d289c0fd40d5b213a82f34815847c098e2170a58512",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 19,
+     "type": "ACTIVITY_REPLAYED"
+    },
+    {
+     "hash": "8376c8ca00e11713fa09f51a77f1d3a7fc3c7fbf759f7451c1ab950e4a2ff5d4",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "added": [],
+      "origin": "pinned_replay",
+      "output": {
+       "final_answer": 5
+      }
+     },
+     "prev_hash": "ec9b97bbe5f34e7066e42970ce68b7979d4b520428c375caea92971c8784e46f",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 20,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "6dd6e47bf66f738febf2335aa296a8dcba7cc7bbcd767df76bf4dfd2fcded25a",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "866f011f09eccada294a1c2e212ed1ad90ef73d3aa5f903c5cfc7a697252fe94",
+      "kind": "proposal",
+      "origin_run_id": "run-2c6a9ca0492496cf",
+      "request": {
+       "key": "prop_03",
+       "params": {
+        "anchor": false,
+        "index": 3
+       }
+      },
+      "result": 13,
+      "source_cost": 0.002,
+      "source_run_id": "run-2c6a9ca0492496cf"
+     },
+     "prev_hash": "8376c8ca00e11713fa09f51a77f1d3a7fc3c7fbf759f7451c1ab950e4a2ff5d4",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 21,
+     "type": "ACTIVITY_PINNED"
+    },
+    {
+     "hash": "affb70dcea408431a0e32df050859ff6639e1934552f3c24b1fe5c5e4e27840c",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "pinned_replay",
+      "seed": 0
+     },
+     "prev_hash": "6dd6e47bf66f738febf2335aa296a8dcba7cc7bbcd767df76bf4dfd2fcded25a",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 22,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "53e2892b3292e0f55fff1556abf02ac8179d1bf73b7f8857fbeb59cee5aca140",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "key": "866f011f09eccada294a1c2e212ed1ad90ef73d3aa5f903c5cfc7a697252fe94",
+      "kind": "proposal",
+      "origin": "pinned"
+     },
+     "prev_hash": "affb70dcea408431a0e32df050859ff6639e1934552f3c24b1fe5c5e4e27840c",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 23,
+     "type": "ACTIVITY_REPLAYED"
+    },
+    {
+     "hash": "9c70fbc094492e201112523feb3f19f5d7b19c16444a94f4d97fd52fb4d1ca65",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "added": [],
+      "origin": "pinned_replay",
+      "output": {
+       "final_answer": 13
+      }
+     },
+     "prev_hash": "53e2892b3292e0f55fff1556abf02ac8179d1bf73b7f8857fbeb59cee5aca140",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 24,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "0fed1acaf3874e9476a27abbd542185836d847404079b5b19580936ab908de84",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "f0ef9b00269ebe2ccd816861258ed6e52f2629edcb09708815aa092294946f28",
+      "kind": "proposal",
+      "origin_run_id": "run-2c6a9ca0492496cf",
+      "request": {
+       "key": "prop_04",
+       "params": {
+        "anchor": false,
+        "index": 4
+       }
+      },
+      "result": 7,
+      "source_cost": 0.002,
+      "source_run_id": "run-2c6a9ca0492496cf"
+     },
+     "prev_hash": "9c70fbc094492e201112523feb3f19f5d7b19c16444a94f4d97fd52fb4d1ca65",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 25,
+     "type": "ACTIVITY_PINNED"
+    },
+    {
+     "hash": "58bc3ee65de87cd279eb3f98d66d74085b3cd9dc475b232fe2af0618660e0f4d",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "pinned_replay",
+      "seed": 0
+     },
+     "prev_hash": "0fed1acaf3874e9476a27abbd542185836d847404079b5b19580936ab908de84",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 26,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "e1eb09d36cd183c38d3c32002a85af67a5d73acb57b26a76aa99d772ec38a4c7",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "key": "f0ef9b00269ebe2ccd816861258ed6e52f2629edcb09708815aa092294946f28",
+      "kind": "proposal",
+      "origin": "pinned"
+     },
+     "prev_hash": "58bc3ee65de87cd279eb3f98d66d74085b3cd9dc475b232fe2af0618660e0f4d",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 27,
+     "type": "ACTIVITY_REPLAYED"
+    },
+    {
+     "hash": "d8f1b8d2601aeacfda95cbba176183bf723ed193d676fdbcf6bf7e31341e61e0",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "added": [],
+      "origin": "pinned_replay",
+      "output": {
+       "final_answer": 7
+      }
+     },
+     "prev_hash": "e1eb09d36cd183c38d3c32002a85af67a5d73acb57b26a76aa99d772ec38a4c7",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 28,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "0b34efe9cdbee5a2bb249afc5a7502697aeeab4547c61295b1334c540e921dde",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "cost": 0.0,
+      "fingerprint": {
+       "checkpoint": "ckpt-A"
+      },
+      "key": "6a581d4458bb88701844575b85fc0ea6305e44d6a8ecef02e84aa47dbc39c6df",
+      "kind": "wm_energy",
+      "origin_run_id": "run-2c6a9ca0492496cf",
+      "request": {
+       "params": {
+        "index": 0,
+        "proposal": "prop_00"
+       },
+       "plan": 5
+      },
+      "result": 0.9,
+      "source_cost": 0.0,
+      "source_run_id": "run-2c6a9ca0492496cf"
+     },
+     "prev_hash": "d8f1b8d2601aeacfda95cbba176183bf723ed193d676fdbcf6bf7e31341e61e0",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 29,
+     "type": "ACTIVITY_PINNED"
+    },
+    {
+     "hash": "79bc34265ad61a98f2fcad2f9fd21f653dc4f4d65211e928f3cf2aeafac57ade",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "pinned_replay",
+      "seed": 0
+     },
+     "prev_hash": "0b34efe9cdbee5a2bb249afc5a7502697aeeab4547c61295b1334c540e921dde",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 30,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "3bcb120bccc7b528750f18ce6b03531982d3fd1b16a43e4f0b48d6c6ea4d924e",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "key": "6a581d4458bb88701844575b85fc0ea6305e44d6a8ecef02e84aa47dbc39c6df",
+      "kind": "wm_energy",
+      "origin": "pinned"
+     },
+     "prev_hash": "79bc34265ad61a98f2fcad2f9fd21f653dc4f4d65211e928f3cf2aeafac57ade",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 31,
+     "type": "ACTIVITY_REPLAYED"
+    },
+    {
+     "hash": "78ccb2760abf4dedc52a3863e14ed471f3158446d160e2ba69bba2eec9866230",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "added": [],
+      "origin": "pinned_replay",
+      "output": {
+       "anchor": true,
+       "energy": 0.9,
+       "final_answer": 5
+      }
+     },
+     "prev_hash": "3bcb120bccc7b528750f18ce6b03531982d3fd1b16a43e4f0b48d6c6ea4d924e",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 32,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "d74b1aff46538ce9e425b84de87eaa79b8663a4186db3ad894e11de8f6e8d541",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "cost": 0.0,
+      "fingerprint": {
+       "checkpoint": "ckpt-A"
+      },
+      "key": "fa3413dc2eae55ea8e65babde2c9f4f033adb608a9ad9833fe511ef8f347abc2",
+      "kind": "wm_energy",
+      "origin_run_id": "run-2c6a9ca0492496cf",
+      "request": {
+       "params": {
+        "index": 1,
+        "proposal": "prop_01"
+       },
+       "plan": 5
+      },
+      "result": 0.9,
+      "source_cost": 0.0,
+      "source_run_id": "run-2c6a9ca0492496cf"
+     },
+     "prev_hash": "78ccb2760abf4dedc52a3863e14ed471f3158446d160e2ba69bba2eec9866230",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 33,
+     "type": "ACTIVITY_PINNED"
+    },
+    {
+     "hash": "74d62a6ad95d818e4006fc89ef7abfb13bccf204b74d58d66523368299299b70",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "pinned_replay",
+      "seed": 0
+     },
+     "prev_hash": "d74b1aff46538ce9e425b84de87eaa79b8663a4186db3ad894e11de8f6e8d541",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 34,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "16af9b116df4ab5c84408ab95dc98746214b448c561b21d2ea7905fe5fa513aa",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "key": "fa3413dc2eae55ea8e65babde2c9f4f033adb608a9ad9833fe511ef8f347abc2",
+      "kind": "wm_energy",
+      "origin": "pinned"
+     },
+     "prev_hash": "74d62a6ad95d818e4006fc89ef7abfb13bccf204b74d58d66523368299299b70",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 35,
+     "type": "ACTIVITY_REPLAYED"
+    },
+    {
+     "hash": "4fc2c13c616fd972d37ef6ed6154e1b053502cd6308af665979c9f8784b30907",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "added": [],
+      "origin": "pinned_replay",
+      "output": {
+       "energy": 0.9,
+       "final_answer": 5
+      }
+     },
+     "prev_hash": "16af9b116df4ab5c84408ab95dc98746214b448c561b21d2ea7905fe5fa513aa",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 36,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "95e26c50a0c01b207a18debfec7d88ac3f9236e9c30fc1d926a5353c89b42665",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "cost": 0.0,
+      "fingerprint": {
+       "checkpoint": "ckpt-A"
+      },
+      "key": "6e83ac085beb4dfc74dc65671534098da67a2ccc2fb232fd4d689203b9c8e64d",
+      "kind": "wm_energy",
+      "origin_run_id": "run-2c6a9ca0492496cf",
+      "request": {
+       "params": {
+        "index": 3,
+        "proposal": "prop_03"
+       },
+       "plan": 13
+      },
+      "result": 0.2,
+      "source_cost": 0.0,
+      "source_run_id": "run-2c6a9ca0492496cf"
+     },
+     "prev_hash": "4fc2c13c616fd972d37ef6ed6154e1b053502cd6308af665979c9f8784b30907",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 37,
+     "type": "ACTIVITY_PINNED"
+    },
+    {
+     "hash": "25d27cbe0176ac067c873fda0530f9a70a62acd2dd87d937ac9109ecc2b86d9f",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "pinned_replay",
+      "seed": 0
+     },
+     "prev_hash": "95e26c50a0c01b207a18debfec7d88ac3f9236e9c30fc1d926a5353c89b42665",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 38,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "a5e0329749c4ad5124083b703517038bb71ebbc50585227fcc808d8fc88419b6",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "key": "6e83ac085beb4dfc74dc65671534098da67a2ccc2fb232fd4d689203b9c8e64d",
+      "kind": "wm_energy",
+      "origin": "pinned"
+     },
+     "prev_hash": "25d27cbe0176ac067c873fda0530f9a70a62acd2dd87d937ac9109ecc2b86d9f",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 39,
+     "type": "ACTIVITY_REPLAYED"
+    },
+    {
+     "hash": "546c329b87462e9bdc3bb88b686518405b7bb778fcbf3707a393d4927baabffd",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "added": [],
+      "origin": "pinned_replay",
+      "output": {
+       "energy": 0.2,
+       "final_answer": 13
+      }
+     },
+     "prev_hash": "a5e0329749c4ad5124083b703517038bb71ebbc50585227fcc808d8fc88419b6",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 40,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "396b23396b5f6fc6318d04ab3ee493c6f2008ff9b37abf4f48c932ff0a9c091d",
+     "node_id": "wm_04.g1",
+     "payload": {
+      "attempt": 0,
+      "error": {
+       "message": "verifier wm_04.g1: non-finite energy nan",
+       "reason": "non_finite_energy",
+       "type": "TerminalError"
+      },
+      "origin": "pinned_copy",
+      "retry": false,
+      "source_origin": "executed",
+      "terminal": true
+     },
+     "prev_hash": "546c329b87462e9bdc3bb88b686518405b7bb778fcbf3707a393d4927baabffd",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 41,
+     "type": "NODE_FAILED"
+    },
+    {
+     "hash": "4e68f24682bc12648a9d254dfee9faf43a29f8b04b568b8d0575687ea7c2173d",
+     "node_id": "phi.g2",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "396b23396b5f6fc6318d04ab3ee493c6f2008ff9b37abf4f48c932ff0a9c091d",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 42,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "9de7e438fb51dcd7ca3706ee410a27bc01ef0f0fad68d0fcca8307dbc75d3611",
+     "node_id": "phi.g2",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "final_answer": 13,
+       "phi": {
+        "basis": {
+         "anchor": "wm_00.g1",
+         "anchor_energy": 0.9,
+         "anchor_flagged": true,
+         "answers": {
+          "wm_00.g1": "5",
+          "wm_01.g1": "5",
+          "wm_03.g1": "13"
+         },
+         "best_alternative": "wm_03.g1",
+         "candidate_ids": [
+          "wm_00.g1",
+          "wm_01.g1",
+          "wm_03.g1"
+         ],
+         "decided_by_tie": false,
+         "energies": {
+          "wm_00.g1": 0.9,
+          "wm_01.g1": 0.9,
+          "wm_03.g1": 0.2
+         },
+         "identity": "958e796a3a02bb36965229b43971b626e297e0d82908ac23af77991ea7e84883",
+         "margin": 0.5,
+         "overridden": true,
+         "params": {
+          "anchor_field": "anchor",
+          "energy_field": "energy",
+          "key": "final_answer",
+          "margin": 0.5,
+          "norm": null,
+          "tie_break": "lowest_order"
+         },
+         "selected_from": "wm_03.g1",
+         "selector": "energy_anchored",
+         "tie_break": "lowest_order",
+         "tied": [],
+         "version": "1",
+         "winner": "13"
+        },
+        "selector": {
+         "identity": "958e796a3a02bb36965229b43971b626e297e0d82908ac23af77991ea7e84883",
+         "name": "energy_anchored",
+         "params": {
+          "anchor_field": "anchor",
+          "energy_field": "energy",
+          "key": "final_answer",
+          "margin": 0.5,
+          "norm": null,
+          "tie_break": "lowest_order"
+         },
+         "tie_break": "lowest_order",
+         "version": "1"
+        },
+        "validity": {
+         "excluded": {
+          "wm_02.g1": "removed",
+          "wm_04.g1": "non_finite_energy"
+         },
+         "filter": {
+          "finite_fields": [
+           "energy"
+          ],
+          "required_fields": [
+           "final_answer"
+          ],
+          "timeout_field": null
+         },
+         "inputs": [
+          "wm_00.g1",
+          "wm_01.g1",
+          "wm_02.g1",
+          "wm_03.g1",
+          "wm_04.g1"
+         ],
+         "min_valid": 1,
+         "n_excluded": 2,
+         "n_valid": 3,
+         "valid": [
+          "wm_00.g1",
+          "wm_01.g1",
+          "wm_03.g1"
+         ]
+        }
+       },
+       "selected_from": "wm_03.g1",
+       "selected_output": {
+        "energy": 0.2,
+        "final_answer": 13
+       }
+      }
+     },
+     "prev_hash": "4e68f24682bc12648a9d254dfee9faf43a29f8b04b568b8d0575687ea7c2173d",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 43,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "874ede439d2fceb22dad500b112a526784fcf2e21d3dae34efa2f394bffc613c",
+     "node_id": null,
+     "payload": {
+      "hashes": {
+       "activity": "b7528a1c312abf413d3dc75e516e76d12eca5bb8263e84e0ba1218fde0cdf488",
+       "output": "9560f3485566e29ae5236e4058f0b3d7014ba97c8822046542d5c50c027598b1",
+       "structural": "514d6987dca029ce0be2c25379380b736ffee0b094d0bfbac096831060e5d518"
+      },
+      "status": "partial",
+      "terminal_id": "phi.g2"
+     },
+     "prev_hash": "9de7e438fb51dcd7ca3706ee410a27bc01ef0f0fad68d0fcca8307dbc75d3611",
+     "run_id": "run-478044f24d2e94d4",
+     "seq": 44,
+     "type": "RUN_COMPLETED"
+    }
+   ],
+   "run_id": "run-478044f24d2e94d4"
+  },
+  "hybrid": {
+   "digest": "1f2b2bd7124bcb9c0264caa7e02239eda03545b8071c5132cd0f49955511511c",
+   "events": [
+    {
+     "hash": "8c728bf603210399e4739b85ff1b3f76b17a3c5e0b6235c43dc4df73c1338c1d",
+     "node_id": null,
+     "payload": {
+      "format": "jepadag.log/1",
+      "max_retries": 1,
+      "mode": "run",
+      "run_seed": 0,
+      "seeds": [
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_00",
+        "kind": "prop",
+        "params": {
+         "anchor": true,
+         "index": 0
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_01",
+        "kind": "prop",
+        "params": {
+         "anchor": false,
+         "index": 1
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_02",
+        "kind": "prop",
+        "params": {
+         "anchor": false,
+         "index": 2
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_03",
+        "kind": "prop",
+        "params": {
+         "anchor": false,
+         "index": 3
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "prop_04",
+        "kind": "prop",
+        "params": {
+         "anchor": false,
+         "index": 4
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_00"
+        ],
+        "key": "wm_00",
+        "kind": "wm",
+        "params": {
+         "index": 0,
+         "proposal": "prop_00"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_01"
+        ],
+        "key": "wm_01",
+        "kind": "wm",
+        "params": {
+         "index": 1,
+         "proposal": "prop_01"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_02"
+        ],
+        "key": "wm_02",
+        "kind": "wm",
+        "params": {
+         "index": 2,
+         "proposal": "prop_02"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_03"
+        ],
+        "key": "wm_03",
+        "kind": "wm",
+        "params": {
+         "index": 3,
+         "proposal": "prop_03"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "prop_04"
+        ],
+        "key": "wm_04",
+        "kind": "wm",
+        "params": {
+         "index": 4,
+         "proposal": "prop_04"
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": true,
+        "inputs": [
+         "wm_00",
+         "wm_01",
+         "wm_02",
+         "wm_03",
+         "wm_04"
+        ],
+        "key": "phi",
+        "kind": "phi",
+        "params": {
+         "min_valid": 1,
+         "selector": {
+          "identity": "958e796a3a02bb36965229b43971b626e297e0d82908ac23af77991ea7e84883",
+          "name": "energy_anchored",
+          "params": {
+           "anchor_field": "anchor",
+           "energy_field": "energy",
+           "key": "final_answer",
+           "margin": 0.5,
+           "norm": null,
+           "tie_break": "lowest_order"
+          },
+          "tie_break": "lowest_order",
+          "version": "1"
+         },
+         "validity": {
+          "finite_fields": [
+           "energy"
+          ],
+          "required_fields": [
+           "final_answer"
+          ],
+          "timeout_field": null
+         }
+        },
+        "type": "node"
+       }
+      ],
+      "terminal": null,
+      "version": "0.1.0"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 0,
+     "type": "RUN_STARTED"
+    },
+    {
+     "hash": "a9a26f70c5cc62b772761e5cbc4a32bf5e3dbbc6e41425f87f1e00d544a317e8",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_00",
+      "kind": "prop",
+      "params": {
+       "anchor": true,
+       "index": 0
+      }
+     },
+     "prev_hash": "8c728bf603210399e4739b85ff1b3f76b17a3c5e0b6235c43dc4df73c1338c1d",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 1,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "58cba37cdfee73d53b2123a4a9c0c7aeca95d52927c5eb10d303ce7f3dda685f",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_01",
+      "kind": "prop",
+      "params": {
+       "anchor": false,
+       "index": 1
+      }
+     },
+     "prev_hash": "a9a26f70c5cc62b772761e5cbc4a32bf5e3dbbc6e41425f87f1e00d544a317e8",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 2,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "01b940b94281a9ac2663feba680d4284d838823548be1845924799974474eb76",
+     "node_id": "prop_02.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_02",
+      "kind": "prop",
+      "params": {
+       "anchor": false,
+       "index": 2
+      }
+     },
+     "prev_hash": "58cba37cdfee73d53b2123a4a9c0c7aeca95d52927c5eb10d303ce7f3dda685f",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 3,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "d2e3e0e0cbefebc7fd9ed222a99f3e3e4b2397a15297a504c20d1db3a1f8e7af",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_03",
+      "kind": "prop",
+      "params": {
+       "anchor": false,
+       "index": 3
+      }
+     },
+     "prev_hash": "01b940b94281a9ac2663feba680d4284d838823548be1845924799974474eb76",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 4,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "026ab7ce8063ed7f64b0d7250470520acd29ca81dd502ff8f2ba49ad81749ab6",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "prop_04",
+      "kind": "prop",
+      "params": {
+       "anchor": false,
+       "index": 4
+      }
+     },
+     "prev_hash": "d2e3e0e0cbefebc7fd9ed222a99f3e3e4b2397a15297a504c20d1db3a1f8e7af",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 5,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "3b4c52141d8316ea58c331616ec19f07e8a271d24bd12b726f7ddbca0299e612",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_00.g0"
+      ],
+      "join": null,
+      "key": "wm_00",
+      "kind": "wm",
+      "params": {
+       "index": 0,
+       "proposal": "prop_00"
+      }
+     },
+     "prev_hash": "026ab7ce8063ed7f64b0d7250470520acd29ca81dd502ff8f2ba49ad81749ab6",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 6,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "098d149578c430f3867b994512fbf379022872c71b4e625ee99b8391da4ce199",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_01.g0"
+      ],
+      "join": null,
+      "key": "wm_01",
+      "kind": "wm",
+      "params": {
+       "index": 1,
+       "proposal": "prop_01"
+      }
+     },
+     "prev_hash": "3b4c52141d8316ea58c331616ec19f07e8a271d24bd12b726f7ddbca0299e612",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 7,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "1085d5d47e2407bef2cac975520b3eeb494dc30f594589b42cce5f825693216e",
+     "node_id": "wm_02.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_02.g0"
+      ],
+      "join": null,
+      "key": "wm_02",
+      "kind": "wm",
+      "params": {
+       "index": 2,
+       "proposal": "prop_02"
+      }
+     },
+     "prev_hash": "098d149578c430f3867b994512fbf379022872c71b4e625ee99b8391da4ce199",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 8,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "5c4acf4dcd9a5541d4fe0ea02425b3ffb3fe4fd46c4eb154b0d4ca61bd97a055",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_03.g0"
+      ],
+      "join": null,
+      "key": "wm_03",
+      "kind": "wm",
+      "params": {
+       "index": 3,
+       "proposal": "prop_03"
+      }
+     },
+     "prev_hash": "1085d5d47e2407bef2cac975520b3eeb494dc30f594589b42cce5f825693216e",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 9,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "5df550878259926e8d3b9952e3ed2dcf1222c6f9ea9dfb9e74bf32e13628402e",
+     "node_id": "wm_04.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "prop_04.g0"
+      ],
+      "join": null,
+      "key": "wm_04",
+      "kind": "wm",
+      "params": {
+       "index": 4,
+       "proposal": "prop_04"
+      }
+     },
+     "prev_hash": "5c4acf4dcd9a5541d4fe0ea02425b3ffb3fe4fd46c4eb154b0d4ca61bd97a055",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 10,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "1990f275abe3f395f77a7f68f52ce9363abc48a6218f77071fc0a3140f2adf4c",
+     "node_id": "phi.g2",
+     "payload": {
+      "allow_failed_inputs": true,
+      "creator": null,
+      "generation": 2,
+      "inputs": [
+       "wm_00.g1",
+       "wm_01.g1",
+       "wm_02.g1",
+       "wm_03.g1",
+       "wm_04.g1"
+      ],
+      "join": null,
+      "key": "phi",
+      "kind": "phi",
+      "params": {
+       "min_valid": 1,
+       "selector": {
+        "identity": "958e796a3a02bb36965229b43971b626e297e0d82908ac23af77991ea7e84883",
+        "name": "energy_anchored",
+        "params": {
+         "anchor_field": "anchor",
+         "energy_field": "energy",
+         "key": "final_answer",
+         "margin": 0.5,
+         "norm": null,
+         "tie_break": "lowest_order"
+        },
+        "tie_break": "lowest_order",
+        "version": "1"
+       },
+       "validity": {
+        "finite_fields": [
+         "energy"
+        ],
+        "required_fields": [
+         "final_answer"
+        ],
+        "timeout_field": null
+       }
+      }
+     },
+     "prev_hash": "5df550878259926e8d3b9952e3ed2dcf1222c6f9ea9dfb9e74bf32e13628402e",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 11,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "3bc28e05c7789ab7013ffe690bab696675a31e06b4ac9193003da2e726675dbe",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "1990f275abe3f395f77a7f68f52ce9363abc48a6218f77071fc0a3140f2adf4c",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 12,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "d826f8f2a05d0609d08b1acd0d4b591b807f461aa8bc4a3c41e1eb4d3721362c",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.002,
+      "fingerprint": null,
+      "key": "b1a421c595d7e9d5c5a11a9218a4ff4a8c8fa6c11f89d3a2f1d54c1155613901",
+      "kind": "proposal",
+      "request": {
+       "key": "prop_00",
+       "params": {
+        "anchor": true,
+        "index": 0
+       }
+      },
+      "result": 5
+     },
+     "prev_hash": "3bc28e05c7789ab7013ffe690bab696675a31e06b4ac9193003da2e726675dbe",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 13,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "f079dee4b3472e8963a43fde6cfeb5733b89cfd43ea5b6725519180e287aa0bf",
+     "node_id": "prop_00.g0",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "anchor": true,
+       "final_answer": 5
+      }
+     },
+     "prev_hash": "d826f8f2a05d0609d08b1acd0d4b591b807f461aa8bc4a3c41e1eb4d3721362c",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 14,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "bab8525e8ece8e5934e7560f0ad3f5fe51ad759d9f6a3660afe30de339430f06",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "f079dee4b3472e8963a43fde6cfeb5733b89cfd43ea5b6725519180e287aa0bf",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 15,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "3a762494e94f72e2781b11dc709827afed327bd37f86ae5a6bffddd98409383d",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.002,
+      "fingerprint": null,
+      "key": "01a744aff02cff935d8333604225db9ce209bc544e248d34a1ffd9bbec6a2e3b",
+      "kind": "proposal",
+      "request": {
+       "key": "prop_01",
+       "params": {
+        "anchor": false,
+        "index": 1
+       }
+      },
+      "result": 5
+     },
+     "prev_hash": "bab8525e8ece8e5934e7560f0ad3f5fe51ad759d9f6a3660afe30de339430f06",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 16,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "2644c5196be10e09630b34cf4d7e5e2945b4a8f3d2b29298097398c561938ec4",
+     "node_id": "prop_01.g0",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "final_answer": 5
+      }
+     },
+     "prev_hash": "3a762494e94f72e2781b11dc709827afed327bd37f86ae5a6bffddd98409383d",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 17,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "19ca8001ef5391e2656505e8bc42ead960662f4de8b76339c0409a65e8f3c859",
+     "node_id": "prop_02.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "2644c5196be10e09630b34cf4d7e5e2945b4a8f3d2b29298097398c561938ec4",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 18,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "883d197a32f276c72307c0632cb141e022e9cc4383fefc9f498a938633a25e8d",
+     "node_id": "prop_02.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.002,
+      "fingerprint": null,
+      "key": "f2fc613d6e6846069f282bb356fadc1169106f2947592240e61209cd029a4631",
+      "kind": "proposal",
+      "request": {
+       "key": "prop_02",
+       "params": {
+        "anchor": false,
+        "index": 2
+       }
+      },
+      "result": 13
+     },
+     "prev_hash": "19ca8001ef5391e2656505e8bc42ead960662f4de8b76339c0409a65e8f3c859",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 19,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "9769c9024d8d963d894b36cae7b2fae879d8b6aee22eb90c729b2d1353c10daf",
+     "node_id": "prop_02.g0",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "final_answer": 13
+      }
+     },
+     "prev_hash": "883d197a32f276c72307c0632cb141e022e9cc4383fefc9f498a938633a25e8d",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 20,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "c3a669da761c2cdd76811a7fa31df1fca41cd1d37c891d32aea2da7ba5214559",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "9769c9024d8d963d894b36cae7b2fae879d8b6aee22eb90c729b2d1353c10daf",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 21,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "2ca6a13e1a52558a6e0a9d4506e9c9a00cb2df2fce979183cfbbe38857881243",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.002,
+      "fingerprint": null,
+      "key": "866f011f09eccada294a1c2e212ed1ad90ef73d3aa5f903c5cfc7a697252fe94",
+      "kind": "proposal",
+      "request": {
+       "key": "prop_03",
+       "params": {
+        "anchor": false,
+        "index": 3
+       }
+      },
+      "result": 13
+     },
+     "prev_hash": "c3a669da761c2cdd76811a7fa31df1fca41cd1d37c891d32aea2da7ba5214559",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 22,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "77e5649d6e33eb0b542d75d713e1267f13cc69e6b29334e05afd6b4c0e6a77d6",
+     "node_id": "prop_03.g0",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "final_answer": 13
+      }
+     },
+     "prev_hash": "2ca6a13e1a52558a6e0a9d4506e9c9a00cb2df2fce979183cfbbe38857881243",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 23,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "41e10be89c41e9ba60c4064c733e630d9399e8aa9273da56596ba496aeb4cac6",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "77e5649d6e33eb0b542d75d713e1267f13cc69e6b29334e05afd6b4c0e6a77d6",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 24,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "886d9fa5e19f671a927e2c58fbeb5adb59f393ca210c7bbb9d5063183be2c7e1",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.002,
+      "fingerprint": null,
+      "key": "f0ef9b00269ebe2ccd816861258ed6e52f2629edcb09708815aa092294946f28",
+      "kind": "proposal",
+      "request": {
+       "key": "prop_04",
+       "params": {
+        "anchor": false,
+        "index": 4
+       }
+      },
+      "result": 7
+     },
+     "prev_hash": "41e10be89c41e9ba60c4064c733e630d9399e8aa9273da56596ba496aeb4cac6",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 25,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "429ca5eb304e376a531b22cdcf39aaf868cf4527947b2d0b2470cb472917f323",
+     "node_id": "prop_04.g0",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "final_answer": 7
+      }
+     },
+     "prev_hash": "886d9fa5e19f671a927e2c58fbeb5adb59f393ca210c7bbb9d5063183be2c7e1",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 26,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "248fd9134e190ece71441a7b80d801d2241fe50ef87e6cf55a49d12bffd62c11",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "429ca5eb304e376a531b22cdcf39aaf868cf4527947b2d0b2470cb472917f323",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 27,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "a84b148cffc861b41743d40609f3c3bc20017951088324b1b52b83000519b846",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": {
+       "checkpoint": "ckpt-A"
+      },
+      "key": "6a581d4458bb88701844575b85fc0ea6305e44d6a8ecef02e84aa47dbc39c6df",
+      "kind": "wm_energy",
+      "request": {
+       "params": {
+        "index": 0,
+        "proposal": "prop_00"
+       },
+       "plan": 5
+      },
+      "result": 0.9
+     },
+     "prev_hash": "248fd9134e190ece71441a7b80d801d2241fe50ef87e6cf55a49d12bffd62c11",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 28,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "2fdd63a593f5622746c121c87f5eadecc0764a96b40a4ee3f7de3a9ddec53dd4",
+     "node_id": "wm_00.g1",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "anchor": true,
+       "energy": 0.9,
+       "final_answer": 5
+      }
+     },
+     "prev_hash": "a84b148cffc861b41743d40609f3c3bc20017951088324b1b52b83000519b846",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 29,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "b4d58345520fb87c5b8d36f0c3d43ef4fd181cc685cf84b3730238ad8d9df2c9",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "2fdd63a593f5622746c121c87f5eadecc0764a96b40a4ee3f7de3a9ddec53dd4",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 30,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "4e22db1dc4055287ec8385c715d7e09e6d805a0c001c2947ca998e47b22ac954",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": {
+       "checkpoint": "ckpt-A"
+      },
+      "key": "fa3413dc2eae55ea8e65babde2c9f4f033adb608a9ad9833fe511ef8f347abc2",
+      "kind": "wm_energy",
+      "request": {
+       "params": {
+        "index": 1,
+        "proposal": "prop_01"
+       },
+       "plan": 5
+      },
+      "result": 0.9
+     },
+     "prev_hash": "b4d58345520fb87c5b8d36f0c3d43ef4fd181cc685cf84b3730238ad8d9df2c9",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 31,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "c02360af80d0239ab96b397bf5d82be40e39c80e9c3ab5e02d56cb1d0111b3af",
+     "node_id": "wm_01.g1",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "energy": 0.9,
+       "final_answer": 5
+      }
+     },
+     "prev_hash": "4e22db1dc4055287ec8385c715d7e09e6d805a0c001c2947ca998e47b22ac954",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 32,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "110b3643738adc981e286f4539b0e935beb2158adad3113f2a47444d03d37613",
+     "node_id": "wm_02.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "c02360af80d0239ab96b397bf5d82be40e39c80e9c3ab5e02d56cb1d0111b3af",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 33,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "3f8a3423435d8c430d367e9125d9aeece09690e6d6a746d5260c7faf2657e978",
+     "node_id": "wm_02.g1",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": {
+       "checkpoint": "ckpt-A"
+      },
+      "key": "299ae0545867b1c3f610adc68ccdf1577936f183f7fa8b5298154a4503c8e90d",
+      "kind": "wm_energy",
+      "request": {
+       "params": {
+        "index": 2,
+        "proposal": "prop_02"
+       },
+       "plan": 13
+      },
+      "result": 0.2
+     },
+     "prev_hash": "110b3643738adc981e286f4539b0e935beb2158adad3113f2a47444d03d37613",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 34,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "e8c54fa09d865cdc60ed4f111003d0978ec5362b48d3b5acbb2fec7ce19d758c",
+     "node_id": "wm_02.g1",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "energy": 0.2,
+       "final_answer": 13
+      }
+     },
+     "prev_hash": "3f8a3423435d8c430d367e9125d9aeece09690e6d6a746d5260c7faf2657e978",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 35,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "1a5ed2ca92051576078c31446d5b50685631170ca085301df77ac7c428e2ec7a",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "e8c54fa09d865cdc60ed4f111003d0978ec5362b48d3b5acbb2fec7ce19d758c",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 36,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "d2ece825c6f9d371b9afe380dd7eb987965e1a22f5a264609e3e097ffc24e4e2",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": {
+       "checkpoint": "ckpt-A"
+      },
+      "key": "6e83ac085beb4dfc74dc65671534098da67a2ccc2fb232fd4d689203b9c8e64d",
+      "kind": "wm_energy",
+      "request": {
+       "params": {
+        "index": 3,
+        "proposal": "prop_03"
+       },
+       "plan": 13
+      },
+      "result": 0.2
+     },
+     "prev_hash": "1a5ed2ca92051576078c31446d5b50685631170ca085301df77ac7c428e2ec7a",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 37,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "42c8cdc41501ee23d54baa35553f4fd34ee56bfc16c2073608058afc8535ef5a",
+     "node_id": "wm_03.g1",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "energy": 0.2,
+       "final_answer": 13
+      }
+     },
+     "prev_hash": "d2ece825c6f9d371b9afe380dd7eb987965e1a22f5a264609e3e097ffc24e4e2",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 38,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "1f26e75c9287f25fb8f8c2bac3179c9f976ca59c48f44f918f099e0c1a4335e9",
+     "node_id": "wm_04.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "42c8cdc41501ee23d54baa35553f4fd34ee56bfc16c2073608058afc8535ef5a",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 39,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "1e3c5e2e4500fade03bca2cc128a2aea4860664144d5804ca07cb43271640eca",
+     "node_id": "wm_04.g1",
+     "payload": {
+      "attempt": 1,
+      "error": {
+       "message": "verifier wm_04.g1: non-finite energy nan",
+       "reason": "non_finite_energy",
+       "type": "TerminalError"
+      },
+      "origin": "executed",
+      "retry": false,
+      "terminal": true
+     },
+     "prev_hash": "1f26e75c9287f25fb8f8c2bac3179c9f976ca59c48f44f918f099e0c1a4335e9",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 40,
+     "type": "NODE_FAILED"
+    },
+    {
+     "hash": "a163a4188bc0c33b11b638c0f70dc50e576eeac594a79361855033a7b16d7310",
+     "node_id": "phi.g2",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 0
+     },
+     "prev_hash": "1e3c5e2e4500fade03bca2cc128a2aea4860664144d5804ca07cb43271640eca",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 41,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "655686670b7f5992ea60c3dc3cae34de9da8d3837ae7abb08c79db34ea3c8a2c",
+     "node_id": "phi.g2",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "final_answer": 13,
+       "phi": {
+        "basis": {
+         "anchor": "wm_00.g1",
+         "anchor_energy": 0.9,
+         "anchor_flagged": true,
+         "answers": {
+          "wm_00.g1": "5",
+          "wm_01.g1": "5",
+          "wm_02.g1": "13",
+          "wm_03.g1": "13"
+         },
+         "best_alternative": "wm_02.g1",
+         "candidate_ids": [
+          "wm_00.g1",
+          "wm_01.g1",
+          "wm_02.g1",
+          "wm_03.g1"
+         ],
+         "decided_by_tie": false,
+         "energies": {
+          "wm_00.g1": 0.9,
+          "wm_01.g1": 0.9,
+          "wm_02.g1": 0.2,
+          "wm_03.g1": 0.2
+         },
+         "identity": "958e796a3a02bb36965229b43971b626e297e0d82908ac23af77991ea7e84883",
+         "margin": 0.5,
+         "overridden": true,
+         "params": {
+          "anchor_field": "anchor",
+          "energy_field": "energy",
+          "key": "final_answer",
+          "margin": 0.5,
+          "norm": null,
+          "tie_break": "lowest_order"
+         },
+         "selected_from": "wm_02.g1",
+         "selector": "energy_anchored",
+         "tie_break": "lowest_order",
+         "tied": [],
+         "version": "1",
+         "winner": "13"
+        },
+        "selector": {
+         "identity": "958e796a3a02bb36965229b43971b626e297e0d82908ac23af77991ea7e84883",
+         "name": "energy_anchored",
+         "params": {
+          "anchor_field": "anchor",
+          "energy_field": "energy",
+          "key": "final_answer",
+          "margin": 0.5,
+          "norm": null,
+          "tie_break": "lowest_order"
+         },
+         "tie_break": "lowest_order",
+         "version": "1"
+        },
+        "validity": {
+         "excluded": {
+          "wm_04.g1": "non_finite_energy"
+         },
+         "filter": {
+          "finite_fields": [
+           "energy"
+          ],
+          "required_fields": [
+           "final_answer"
+          ],
+          "timeout_field": null
+         },
+         "inputs": [
+          "wm_00.g1",
+          "wm_01.g1",
+          "wm_02.g1",
+          "wm_03.g1",
+          "wm_04.g1"
+         ],
+         "min_valid": 1,
+         "n_excluded": 1,
+         "n_valid": 4,
+         "valid": [
+          "wm_00.g1",
+          "wm_01.g1",
+          "wm_02.g1",
+          "wm_03.g1"
+         ]
+        }
+       },
+       "selected_from": "wm_02.g1",
+       "selected_output": {
+        "energy": 0.2,
+        "final_answer": 13
+       }
+      }
+     },
+     "prev_hash": "a163a4188bc0c33b11b638c0f70dc50e576eeac594a79361855033a7b16d7310",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 42,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "1f2b2bd7124bcb9c0264caa7e02239eda03545b8071c5132cd0f49955511511c",
+     "node_id": null,
+     "payload": {
+      "hashes": {
+       "activity": "930d2289e11e308160012c0ccbdf78132b06a7edff8724cde6461aaa8ba11f98",
+       "output": "34417d957de2128b6d4c60b15986f1e8867e1b533b8d9fcbdc84a8b496168c70",
+       "structural": "0210f3e04c7bf67d3a1938de9f4c8c7f9bf984028927e9b9546c47fa8c814bb3"
+      },
+      "status": "partial",
+      "terminal_id": "phi.g2"
+     },
+     "prev_hash": "655686670b7f5992ea60c3dc3cae34de9da8d3837ae7abb08c79db34ea3c8a2c",
+     "run_id": "run-2c6a9ca0492496cf",
+     "seq": 43,
+     "type": "RUN_COMPLETED"
+    }
+   ],
+   "run_id": "run-2c6a9ca0492496cf"
+  },
+  "refinement": {
+   "digest": "d5048020404a56828258dfbcd96165e78faf5f170cb91392a0226bea0cd18608",
+   "events": [
+    {
+     "hash": "aebd9440cbd3dff5551fb26c2f8aaf91ce30fed0a7d5165a17903eca29d097a5",
+     "node_id": null,
+     "payload": {
+      "format": "jepadag.log/1",
+      "max_retries": 1,
+      "mode": "run",
+      "run_seed": 7,
+      "seeds": [
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "solver_0",
+        "kind": "solver",
+        "params": {
+         "lineage": 0,
+         "rev": 0
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "solver_0"
+        ],
+        "key": "checker_0",
+        "kind": "checker",
+        "params": {
+         "lineage": 0
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "solver_1",
+        "kind": "solver",
+        "params": {
+         "lineage": 1,
+         "rev": 0
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "solver_1"
+        ],
+        "key": "checker_1",
+        "kind": "checker",
+        "params": {
+         "lineage": 1
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [],
+        "key": "solver_2",
+        "kind": "solver",
+        "params": {
+         "lineage": 2,
+         "rev": 0
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "solver_2"
+        ],
+        "key": "checker_2",
+        "kind": "checker",
+        "params": {
+         "lineage": 2
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "join_keys": [
+         "checker_0",
+         "checker_1",
+         "checker_2"
+        ],
+        "key": "phi",
+        "kind": "phi",
+        "params": {},
+        "type": "join"
+       }
+      ],
+      "terminal": null,
+      "version": "0.1.0"
+     },
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 0,
+     "type": "RUN_STARTED"
+    },
+    {
+     "hash": "57a57d6cf3c67e29a5d9ffb7c9dde81da4be83453c9e1abb55fc025d61b92004",
+     "node_id": "solver_0.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "solver_0",
+      "kind": "solver",
+      "params": {
+       "lineage": 0,
+       "rev": 0
+      }
+     },
+     "prev_hash": "aebd9440cbd3dff5551fb26c2f8aaf91ce30fed0a7d5165a17903eca29d097a5",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 1,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "af434a458ebf774ae810c1d94109522a268cfeb156573984f275f3d681607df6",
+     "node_id": "checker_0.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "solver_0.g0"
+      ],
+      "join": null,
+      "key": "checker_0",
+      "kind": "checker",
+      "params": {
+       "lineage": 0
+      }
+     },
+     "prev_hash": "57a57d6cf3c67e29a5d9ffb7c9dde81da4be83453c9e1abb55fc025d61b92004",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 2,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "f5878a7ab90cf6a9bdaea7bae131e8e40e247242d8f64977449afc567e7db238",
+     "node_id": "solver_1.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "solver_1",
+      "kind": "solver",
+      "params": {
+       "lineage": 1,
+       "rev": 0
+      }
+     },
+     "prev_hash": "af434a458ebf774ae810c1d94109522a268cfeb156573984f275f3d681607df6",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 3,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "9be7959235531b47657202c2607355676a286baafc86e812d5b618db4d7eeea7",
+     "node_id": "checker_1.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "solver_1.g0"
+      ],
+      "join": null,
+      "key": "checker_1",
+      "kind": "checker",
+      "params": {
+       "lineage": 1
+      }
+     },
+     "prev_hash": "f5878a7ab90cf6a9bdaea7bae131e8e40e247242d8f64977449afc567e7db238",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 4,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "345fdd113cb16408c081464910eae667a43ddc3a7934386f54c63edbef0ca184",
+     "node_id": "solver_2.g0",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 0,
+      "inputs": [],
+      "join": null,
+      "key": "solver_2",
+      "kind": "solver",
+      "params": {
+       "lineage": 2,
+       "rev": 0
+      }
+     },
+     "prev_hash": "9be7959235531b47657202c2607355676a286baafc86e812d5b618db4d7eeea7",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 5,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "245511065757a1e04ca0c75504ed3f8d4bbab8d02268247720eda829ef557945",
+     "node_id": "checker_2.g1",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 1,
+      "inputs": [
+       "solver_2.g0"
+      ],
+      "join": null,
+      "key": "checker_2",
+      "kind": "checker",
+      "params": {
+       "lineage": 2
+      }
+     },
+     "prev_hash": "345fdd113cb16408c081464910eae667a43ddc3a7934386f54c63edbef0ca184",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 6,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "a8638bcb4c87108c71b877d896a2f758a894386b11a4e344278edf0ebbaa07b7",
+     "node_id": null,
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "join_keys": [
+       "checker_0",
+       "checker_1",
+       "checker_2"
+      ],
+      "key": "phi",
+      "kind": "phi",
+      "params": {}
+     },
+     "prev_hash": "245511065757a1e04ca0c75504ed3f8d4bbab8d02268247720eda829ef557945",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 7,
+     "type": "JOIN_DECLARED"
+    },
+    {
+     "hash": "6faff7d0470ee4cb59b855108f4b330dd21a143351386f54687b41b99201b4b4",
+     "node_id": "solver_0.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "a8638bcb4c87108c71b877d896a2f758a894386b11a4e344278edf0ebbaa07b7",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 8,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "38416a9f525bfd6c9e7329d5019115b1e9699c4e3e567599bec27587b2a66804",
+     "node_id": "solver_0.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "5dcc6b045171c8948a680b37177737d20ba035d9389b7b21846ba086824320fd",
+      "kind": "llm",
+      "request": {
+       "lineage": 0,
+       "rev": 0
+      },
+      "result": 0
+     },
+     "prev_hash": "6faff7d0470ee4cb59b855108f4b330dd21a143351386f54687b41b99201b4b4",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 9,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "efe2684ee125d8ae03ccd137f26886d3a31f51f6a15c8f3a9e7db01e69e7403f",
+     "node_id": "solver_0.g0",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 0,
+       "rev": 0
+      }
+     },
+     "prev_hash": "38416a9f525bfd6c9e7329d5019115b1e9699c4e3e567599bec27587b2a66804",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 10,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "341c88ccb0a62d2a719bef959ae798922fa0456422127323e342dde80b1284eb",
+     "node_id": "solver_1.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "efe2684ee125d8ae03ccd137f26886d3a31f51f6a15c8f3a9e7db01e69e7403f",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 11,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "33d66a76f24bbb3a6b7106d532830b09c6e5206114bfa8f9044534ef04191efd",
+     "node_id": "solver_1.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "6b390794662700de6e704a5224e41a490b676c3e0d6fde0e71e00576b819ad99",
+      "kind": "llm",
+      "request": {
+       "lineage": 1,
+       "rev": 0
+      },
+      "result": 0
+     },
+     "prev_hash": "341c88ccb0a62d2a719bef959ae798922fa0456422127323e342dde80b1284eb",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 12,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "096ed6e2d81d35a7f66f9bfbc52a872d358ee233c4932f9e060a90aad0f23585",
+     "node_id": "solver_1.g0",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 0,
+       "rev": 0
+      }
+     },
+     "prev_hash": "33d66a76f24bbb3a6b7106d532830b09c6e5206114bfa8f9044534ef04191efd",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 13,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "e2e8981bb997f06e730a8453b0feb5a64c63781756a70fc70a40c246dae3cb2e",
+     "node_id": "solver_2.g0",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "096ed6e2d81d35a7f66f9bfbc52a872d358ee233c4932f9e060a90aad0f23585",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 14,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "00e7b93329a7da1eb3d205c4a4763f0f9e8c872e9621ef5430692a7769293164",
+     "node_id": "solver_2.g0",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "24539ddf966eb878c0a7c5f2db611bb83c0dab4379f21b35643dd1b03de783b8",
+      "kind": "llm",
+      "request": {
+       "lineage": 2,
+       "rev": 0
+      },
+      "result": 0
+     },
+     "prev_hash": "e2e8981bb997f06e730a8453b0feb5a64c63781756a70fc70a40c246dae3cb2e",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 15,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "22dfb42b97ccf30867d8d549e8f3f1b307512017e6110c29cb64a57514e6585a",
+     "node_id": "solver_2.g0",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 0,
+       "rev": 0
+      }
+     },
+     "prev_hash": "00e7b93329a7da1eb3d205c4a4763f0f9e8c872e9621ef5430692a7769293164",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 16,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "341906f9e4a15c6c45814eff3dbe333513d7aeedd81b63f2c17beadce058fe26",
+     "node_id": "checker_0.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "22dfb42b97ccf30867d8d549e8f3f1b307512017e6110c29cb64a57514e6585a",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 17,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "5ccc28ca08b340eb202ce890a0b0b9a073bcde0590e9500853fa66d97df25178",
+     "node_id": "checker_0.g1",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 0,
+       "verdict": "accept"
+      }
+     },
+     "prev_hash": "341906f9e4a15c6c45814eff3dbe333513d7aeedd81b63f2c17beadce058fe26",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 18,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "ffd2610b7676368a2820154a0674904f4d7a0b17195cf2fb9ed721babde07f82",
+     "node_id": "checker_1.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "5ccc28ca08b340eb202ce890a0b0b9a073bcde0590e9500853fa66d97df25178",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 19,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "de569093d3e38e93220a85dc3418893a52c68fc0bb3453677a41a90e62f61fea",
+     "node_id": "checker_1.g1",
+     "payload": {
+      "added": [
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "checker_1.g1"
+        ],
+        "key": "solver_1",
+        "kind": "solver",
+        "params": {
+         "lineage": 1,
+         "rev": 1
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "solver_1"
+        ],
+        "key": "checker_1",
+        "kind": "checker",
+        "params": {
+         "lineage": 1
+        },
+        "type": "node"
+       }
+      ],
+      "origin": "executed",
+      "output": {
+       "answer": 0,
+       "verdict": "reject"
+      }
+     },
+     "prev_hash": "ffd2610b7676368a2820154a0674904f4d7a0b17195cf2fb9ed721babde07f82",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 20,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "bd8595d81c6c1c819faf47bdefc530736345b52aac5e17c2582478dbcf392d31",
+     "node_id": "solver_1.g2",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": "checker_1.g1",
+      "generation": 2,
+      "inputs": [
+       "checker_1.g1"
+      ],
+      "join": null,
+      "key": "solver_1",
+      "kind": "solver",
+      "params": {
+       "lineage": 1,
+       "rev": 1
+      }
+     },
+     "prev_hash": "de569093d3e38e93220a85dc3418893a52c68fc0bb3453677a41a90e62f61fea",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 21,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "2ecfabda5965d069e1d155c2786bafe7c68975857b66d696bcbdc7b1ad4ce5be",
+     "node_id": "checker_1.g3",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": "checker_1.g1",
+      "generation": 3,
+      "inputs": [
+       "solver_1.g2"
+      ],
+      "join": null,
+      "key": "checker_1",
+      "kind": "checker",
+      "params": {
+       "lineage": 1
+      }
+     },
+     "prev_hash": "bd8595d81c6c1c819faf47bdefc530736345b52aac5e17c2582478dbcf392d31",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 22,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "cbcd757e2b38a179ac29046cd5b65f53407e0c00eead9d16892c97f6d2e9dc80",
+     "node_id": "checker_2.g1",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "2ecfabda5965d069e1d155c2786bafe7c68975857b66d696bcbdc7b1ad4ce5be",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 23,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "044a3035c6dbf788a06b0ac0efe719c6de4d2db3735c223b84079859ef8c0393",
+     "node_id": "checker_2.g1",
+     "payload": {
+      "added": [
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "checker_2.g1"
+        ],
+        "key": "solver_2",
+        "kind": "solver",
+        "params": {
+         "lineage": 2,
+         "rev": 1
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "solver_2"
+        ],
+        "key": "checker_2",
+        "kind": "checker",
+        "params": {
+         "lineage": 2
+        },
+        "type": "node"
+       }
+      ],
+      "origin": "executed",
+      "output": {
+       "answer": 0,
+       "verdict": "reject"
+      }
+     },
+     "prev_hash": "cbcd757e2b38a179ac29046cd5b65f53407e0c00eead9d16892c97f6d2e9dc80",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 24,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "529523bed2de7c92e38ca8519f63f66672f802134c402a4a088d381e4ad367a7",
+     "node_id": "solver_2.g2",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": "checker_2.g1",
+      "generation": 2,
+      "inputs": [
+       "checker_2.g1"
+      ],
+      "join": null,
+      "key": "solver_2",
+      "kind": "solver",
+      "params": {
+       "lineage": 2,
+       "rev": 1
+      }
+     },
+     "prev_hash": "044a3035c6dbf788a06b0ac0efe719c6de4d2db3735c223b84079859ef8c0393",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 25,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "9ef3411d2af38bc715fa2d3784f137d702d116d05653ca14154976122ecb6a3f",
+     "node_id": "checker_2.g3",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": "checker_2.g1",
+      "generation": 3,
+      "inputs": [
+       "solver_2.g2"
+      ],
+      "join": null,
+      "key": "checker_2",
+      "kind": "checker",
+      "params": {
+       "lineage": 2
+      }
+     },
+     "prev_hash": "529523bed2de7c92e38ca8519f63f66672f802134c402a4a088d381e4ad367a7",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 26,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "b0d785610b86017ff7a8ce6f6155ed0c48beaf10d22061e81ffd022768c73edb",
+     "node_id": "solver_1.g2",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "9ef3411d2af38bc715fa2d3784f137d702d116d05653ca14154976122ecb6a3f",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 27,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "2f429bfd529ce4b0e4577df2644c690b1821aae8656b8b156d882fbfd1aacecf",
+     "node_id": "solver_1.g2",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "0700309bb94bab75060f87248d2b0a140d679e56d88c1f77cd7d30bebbf2c2e0",
+      "kind": "llm",
+      "request": {
+       "lineage": 1,
+       "rev": 1
+      },
+      "result": 10
+     },
+     "prev_hash": "b0d785610b86017ff7a8ce6f6155ed0c48beaf10d22061e81ffd022768c73edb",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 28,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "fa8072b0b0e5667cbf1787dd46b0a99b8cde89985a8a90e1d653f44904f9e683",
+     "node_id": "solver_1.g2",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 10,
+       "rev": 1
+      }
+     },
+     "prev_hash": "2f429bfd529ce4b0e4577df2644c690b1821aae8656b8b156d882fbfd1aacecf",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 29,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "7741477aead3d304e5cbcb5d93b8770762f6e54085042f39f09445ca8874e0be",
+     "node_id": "solver_2.g2",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "fa8072b0b0e5667cbf1787dd46b0a99b8cde89985a8a90e1d653f44904f9e683",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 30,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "2dfabbbe791557b3277e457c5bd55886229e28fb7446f6011c0e3bbe8fc92e0d",
+     "node_id": "solver_2.g2",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "6ef4ed14cb6fa3289b1c0e5eac51c2202cd0d7d32d30eb92a61eaf03ed03a16d",
+      "kind": "llm",
+      "request": {
+       "lineage": 2,
+       "rev": 1
+      },
+      "result": 10
+     },
+     "prev_hash": "7741477aead3d304e5cbcb5d93b8770762f6e54085042f39f09445ca8874e0be",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 31,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "438a20781bea02e5fb7b15ba7f684ca1a230beaccdc8ee9a27b3418562f911b1",
+     "node_id": "solver_2.g2",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 10,
+       "rev": 1
+      }
+     },
+     "prev_hash": "2dfabbbe791557b3277e457c5bd55886229e28fb7446f6011c0e3bbe8fc92e0d",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 32,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "119bf2f7d38d83d24ed0eb1abdf2ccb9624fb5ab9f02745e1bcb2af1f9f697ca",
+     "node_id": "checker_1.g3",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "438a20781bea02e5fb7b15ba7f684ca1a230beaccdc8ee9a27b3418562f911b1",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 33,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "92ae4c090fd93eb597310f8e826864b0cae4c6ff561862ff5d973eb8196bb0d7",
+     "node_id": "checker_1.g3",
+     "payload": {
+      "added": [
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "checker_1.g3"
+        ],
+        "key": "solver_1",
+        "kind": "solver",
+        "params": {
+         "lineage": 1,
+         "rev": 2
+        },
+        "type": "node"
+       },
+       {
+        "allow_failed_inputs": false,
+        "inputs": [
+         "solver_1"
+        ],
+        "key": "checker_1",
+        "kind": "checker",
+        "params": {
+         "lineage": 1
+        },
+        "type": "node"
+       }
+      ],
+      "origin": "executed",
+      "output": {
+       "answer": 10,
+       "verdict": "reject"
+      }
+     },
+     "prev_hash": "119bf2f7d38d83d24ed0eb1abdf2ccb9624fb5ab9f02745e1bcb2af1f9f697ca",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 34,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "3c4ce46ad1dbe89d65ad0b69a049dc0a15f45a20d7c25ecb68dd6b2fa8831b93",
+     "node_id": "solver_1.g4",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": "checker_1.g3",
+      "generation": 4,
+      "inputs": [
+       "checker_1.g3"
+      ],
+      "join": null,
+      "key": "solver_1",
+      "kind": "solver",
+      "params": {
+       "lineage": 1,
+       "rev": 2
+      }
+     },
+     "prev_hash": "92ae4c090fd93eb597310f8e826864b0cae4c6ff561862ff5d973eb8196bb0d7",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 35,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "ff7dbea9076cb40552ee83162336067a7e208cf3863e39be3395f2a23ce9bce1",
+     "node_id": "checker_1.g5",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": "checker_1.g3",
+      "generation": 5,
+      "inputs": [
+       "solver_1.g4"
+      ],
+      "join": null,
+      "key": "checker_1",
+      "kind": "checker",
+      "params": {
+       "lineage": 1
+      }
+     },
+     "prev_hash": "3c4ce46ad1dbe89d65ad0b69a049dc0a15f45a20d7c25ecb68dd6b2fa8831b93",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 36,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "898d6c0582ea5dcc3b89ab144f7bce5baddaa8af37c133e2a3e62e21d79c61e7",
+     "node_id": "checker_2.g3",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "ff7dbea9076cb40552ee83162336067a7e208cf3863e39be3395f2a23ce9bce1",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 37,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "f9fd3714473869e04ea11df2e9ffb35ccb6b26b19d08a7a1f5fe4e0f02c15691",
+     "node_id": "checker_2.g3",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 10,
+       "verdict": "accept"
+      }
+     },
+     "prev_hash": "898d6c0582ea5dcc3b89ab144f7bce5baddaa8af37c133e2a3e62e21d79c61e7",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 38,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "445d77652702cb74d347d1562c6ae50deda16231d449a965b89d8990ed156802",
+     "node_id": "solver_1.g4",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "f9fd3714473869e04ea11df2e9ffb35ccb6b26b19d08a7a1f5fe4e0f02c15691",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 39,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "db4637baf0b000336f0d9fc56a8c8b8cffbaf354ca9c1ac458e9d4a9ba1e17db",
+     "node_id": "solver_1.g4",
+     "payload": {
+      "attempt": 1,
+      "cost": 0.0,
+      "fingerprint": null,
+      "key": "2095616244f1c79987fcf06257a561b72302f919777ef67a9dffdaa2ae374b2d",
+      "kind": "llm",
+      "request": {
+       "lineage": 1,
+       "rev": 2
+      },
+      "result": 20
+     },
+     "prev_hash": "445d77652702cb74d347d1562c6ae50deda16231d449a965b89d8990ed156802",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 40,
+     "type": "ACTIVITY_RECORDED"
+    },
+    {
+     "hash": "d6eebc9b86cbe0c6f9e0f9e5c6b44a845fabc5c50ec241d2a3e2ffc81d863896",
+     "node_id": "solver_1.g4",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 20,
+       "rev": 2
+      }
+     },
+     "prev_hash": "db4637baf0b000336f0d9fc56a8c8b8cffbaf354ca9c1ac458e9d4a9ba1e17db",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 41,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "3527ffe986013dca283229825cfd51f4a9b041587d93b60838702df00693b845",
+     "node_id": "checker_1.g5",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "d6eebc9b86cbe0c6f9e0f9e5c6b44a845fabc5c50ec241d2a3e2ffc81d863896",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 42,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "f8d0ed3d357127bb0562559ad0a25f2354cf73e0bd43a589d0af712f8a56c703",
+     "node_id": "checker_1.g5",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answer": 20,
+       "verdict": "accept"
+      }
+     },
+     "prev_hash": "3527ffe986013dca283229825cfd51f4a9b041587d93b60838702df00693b845",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 43,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "49c70aa4fc15270cfe72829078f9f4c07c518dd4875c292214cec8bf6d30ac7c",
+     "node_id": "phi.g6",
+     "payload": {
+      "allow_failed_inputs": false,
+      "creator": null,
+      "generation": 6,
+      "inputs": [
+       "checker_0.g1",
+       "checker_1.g5",
+       "checker_2.g3"
+      ],
+      "join": {
+       "keys": [
+        "checker_0",
+        "checker_1",
+        "checker_2"
+       ],
+       "missing": []
+      },
+      "key": "phi",
+      "kind": "phi",
+      "params": {}
+     },
+     "prev_hash": "f8d0ed3d357127bb0562559ad0a25f2354cf73e0bd43a589d0af712f8a56c703",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 44,
+     "type": "NODE_CREATED"
+    },
+    {
+     "hash": "3e318be74540034a0911484577b9870df156edd3422a631a7a5576246de89ea1",
+     "node_id": "phi.g6",
+     "payload": {
+      "attempt": 1,
+      "origin": "executed",
+      "seed": 7
+     },
+     "prev_hash": "49c70aa4fc15270cfe72829078f9f4c07c518dd4875c292214cec8bf6d30ac7c",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 45,
+     "type": "NODE_STARTED"
+    },
+    {
+     "hash": "6b97e5338509e935b9e7ab8abcc11bbac81a98f89d7628bf0d155505d79b6702",
+     "node_id": "phi.g6",
+     "payload": {
+      "added": [],
+      "origin": "executed",
+      "output": {
+       "answers": {
+        "checker_0.g1": 0,
+        "checker_1.g5": 20,
+        "checker_2.g3": 10
+       }
+      }
+     },
+     "prev_hash": "3e318be74540034a0911484577b9870df156edd3422a631a7a5576246de89ea1",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 46,
+     "type": "NODE_COMPLETED"
+    },
+    {
+     "hash": "d5048020404a56828258dfbcd96165e78faf5f170cb91392a0226bea0cd18608",
+     "node_id": null,
+     "payload": {
+      "hashes": {
+       "activity": "c8a9e107200e1e3eeb7cd1ac3e10f5dcc6543ae3aeadfbd19cad12cd069befe8",
+       "output": "19deb40b94e0b3c086704df6c650f6793b92d9b10cbf7bbece3924cbd4137ae4",
+       "structural": "e857f42cad5af7475ea93be50d2f7beab8d7de01b3bfba15793036b666ba28b7"
+      },
+      "status": "completed",
+      "terminal_id": "phi.g6"
+     },
+     "prev_hash": "6b97e5338509e935b9e7ab8abcc11bbac81a98f89d7628bf0d155505d79b6702",
+     "run_id": "run-2dec639a1ad79bab",
+     "seq": 47,
+     "type": "RUN_COMPLETED"
+    }
+   ],
+   "run_id": "run-2dec639a1ad79bab"
+  }
+ },
+ "version": "0.1.0"
+}
