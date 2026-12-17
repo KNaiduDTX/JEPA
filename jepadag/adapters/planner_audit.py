@@ -26,18 +26,22 @@ What the certificate assumes (each is recorded in the report, none is checked he
 1. the environment and the evaluation loop are deterministic given the seed and the executed
    actions;
 2. the planner reads nothing but the recorded ``info`` dict, the model and its generator;
-3. every solve of the other planner has the same batch shape as the recorded solve (the
-   evaluation loop does not drop environments when their episodes end);
+3. under a shared noise stream, the set of environments planned at each solve is the
+   recorded one.  The ``stable_worldmodel`` evaluation loop drops terminated environments
+   from the batch, so one episode that ends at a different time shifts the noise of every
+   other.  A ``"stream"`` recording therefore certifies either the whole run or nothing;
+   per-episode certificates need ``"keyed"`` noise, which removes the coupling;
 4. the comparison covers every action the loop executes (``executed=`` if it executes only a
    prefix of the plan).
 
 Noise layouts.  ``noise="stream"`` leaves the planner's generator alone: one stream shared
 by all solves, as in the released INTACT evaluation.  A planner that draws fewer numbers
 then shifts the noise of every later solve, so nothing about it can be read off the
-recording; it must be replayed.  ``noise="keyed"`` reseeds the generator before every solve
-from ``(seed, episode, solve index)``.  Rounds inside a solve are then a prefix of each
-other, a change in one solve cannot move the noise of another, and stopping after round
-``r`` is decided exactly from the recorded scores.  Keyed noise is a different (equally
+recording; it must be replayed.  ``noise="keyed"`` plans each environment of a batch on
+its own and reseeds the generator before each such solve from ``(seed, episode,
+environment, that environment's solve index)``.  Rounds inside a solve are then a prefix
+of each other, a change in one solve or one environment cannot move the noise of another,
+and stopping after round ``r`` is decided exactly from the recorded scores.  Keyed noise is a different (equally
 valid) random layout from the released one: results under it are not the published numbers.
 
 Needs torch; imported lazily so that ``import jepadag`` stays torch-free.  The solver is any
@@ -64,7 +68,7 @@ __all__ = [
 ASSUMPTIONS = (
     "environment and evaluation loop deterministic given seed and executed actions",
     "planner reads only the recorded info, the model and its generator",
-    "same batch shape at every solve as in the recording",
+    "shared stream: same environments planned at every solve (else whole-run certificate only)",
     "comparison covers every executed action",
 )
 
@@ -92,9 +96,19 @@ def _tensor_key(t: Any) -> str:
     return _sha(head + t.numpy().tobytes())
 
 
-def keyed_seed(seed: int, episode: int, solve: int) -> int:
-    """The generator seed of one solve under ``noise="keyed"``."""
-    return int(_sha(f"jepadag.planner_audit/1|{seed}|{episode}|{solve}".encode())[:15], 16)
+def keyed_seed(seed: int, episode: int, env: int, solve: int) -> int:
+    """The generator seed of one environment's solve under ``noise="keyed"``."""
+    return int(_sha(f"jepadag.planner_audit/2|{seed}|{episode}|{env}|{solve}".encode())[:15], 16)
+
+
+def _row(value: Any, j: int) -> Any:
+    """Row ``j`` of one info entry, keeping the batch dimension (as the policy slices)."""
+    torch = _torch()
+    if torch.is_tensor(value) or hasattr(value, "shape"):
+        return value[j:j + 1]
+    if isinstance(value, list):
+        return [value[j]]
+    return value
 
 
 def _describe(solver: Any) -> dict:
@@ -177,7 +191,7 @@ class SolveLog:
         out: dict[tuple[int, int], bool] = {}
         for r in self.records:
             if r.get("type") == "outcome":
-                for env, ok in enumerate(r["success"]):
+                for env, ok in zip(r.get("env_ids") or range(len(r["success"])), r["success"]):
                     out[(r["episode"], env)] = bool(ok)
         return out
 
@@ -232,17 +246,33 @@ class _Spy:
         return sum(int(c.shape[0]) * int(c.shape[1]) for c, _ in self.calls)
 
 
-def _info_tensors(info: Mapping[str, Any]) -> dict:
+def _info_tensors(info: Mapping[str, Any]) -> tuple[dict, dict, list]:
+    """Split an info dict into tensors, plain JSON values, and names that are neither."""
     torch = _torch()
-    out = {}
+    tensors, other, dropped = {}, {}, []
     for key, value in info.items():
-        if not torch.is_tensor(value):
-            try:
-                value = torch.as_tensor(value)
-            except Exception as exc:  # noqa: BLE001
-                raise AuditError(f"info[{key!r}] is not a tensor or array; it cannot be recorded") from exc
-        out[key] = value
-    return out
+        if torch.is_tensor(value):
+            tensors[key] = value
+            continue
+        try:
+            array = torch.as_tensor(value)
+            if array.dtype == torch.bool or array.is_floating_point() or not array.is_complex():
+                tensors[key] = array
+                continue
+        except Exception:  # noqa: BLE001 - not numeric: try plain data below
+            pass
+        try:
+            other[key] = json.loads(canonical_dumps(value.tolist() if hasattr(value, "tolist") else value))
+        except Exception:  # noqa: BLE001
+            dropped.append(key)
+    return tensors, other, sorted(dropped)
+
+
+def _info_of(log: "SolveLog", rec: Mapping[str, Any]) -> dict:
+    """The info dict a recorded solve was given (entries that could not be recorded are absent)."""
+    info = {k: log.get(v) for k, v in rec["info"].items()}
+    info.update(rec.get("info_other") or {})
+    return info
 
 
 class SolveRecorder:
@@ -250,10 +280,15 @@ class SolveRecorder:
 
     Use it wherever the solver is used (it forwards every other attribute).  Call
     :meth:`begin_episode` when the environments reset and :meth:`set_outcomes` when their
-    episodes end.  ``noise="keyed"`` reseeds ``solver.torch_gen`` before each solve from
-    ``(seed, episode, solve index)``; ``noise="stream"`` leaves the generator alone.
-    ``reference_index`` is the candidate slot that holds the reference (Direct) plan in the
-    first scoring call (0 for Guarded A; ``None`` for planners without one).
+    episodes end.  Set :attr:`next_env_ids` before a solve whose batch is a subset of the
+    environments (the evaluation loop drops terminated ones); without it rows are taken to
+    be environments ``0..n-1``.
+
+    ``noise="stream"`` leaves the generator alone and writes one record per call.
+    ``noise="keyed"`` plans each row on its own, reseeding ``solver.torch_gen`` from
+    ``(seed, episode, environment, solve index of that environment)``, and writes one record
+    per row.  ``reference_index`` is the candidate slot that holds the reference (Direct)
+    plan in the first scoring call (0 for Guarded A; ``None`` for planners without one).
     """
 
     def __init__(self, solver: Any, log: SolveLog | None = None, *, noise: str = "stream",
@@ -262,38 +297,107 @@ class SolveRecorder:
             raise ValueError("noise must be 'stream' or 'keyed'")
         self.solver, self.log = solver, log if log is not None else SolveLog()
         self.noise, self.seed, self.reference_index = noise, int(seed), reference_index
-        self.episode, self._t = -1, 0
+        self.episode, self._t, self._per_env = -1, 0, {}
+        self.next_env_ids: Sequence[int] | None = None
         self._model = _model_digest(solver.model)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.solver, name)
 
+    # The stable_worldmodel ``Solver`` protocol is checked structurally, so these four must
+    # exist on the wrapper itself; they forward to the planner.
+    def configure(self, **kwargs: Any) -> None:
+        return self.solver.configure(**kwargs)
+
+    @property
+    def action_dim(self) -> int:
+        return self.solver.action_dim
+
+    @property
+    def n_envs(self) -> int:
+        return self.solver.n_envs
+
+    @property
+    def horizon(self) -> int:
+        return self.solver.horizon
+
     def begin_episode(self) -> int:
         self.episode += 1
-        self._t = 0
+        self._t, self._per_env = 0, {}
         return self.episode
 
-    def set_outcomes(self, success: Sequence[bool]) -> None:
-        self.log.append({"type": "outcome", "episode": self.episode, "success": [bool(s) for s in success]})
+    def set_outcomes(self, success: Sequence[bool], env_ids: Sequence[int] | None = None) -> None:
+        record = {"type": "outcome", "episode": self.episode, "success": [bool(s) for s in success]}
+        if env_ids is not None:
+            record["env_ids"] = [int(e) for e in env_ids]
+        self.log.append(record)
 
     def __call__(self, info: Mapping[str, Any], init_action: Any = None) -> dict:
         return self.solve(info, init_action)
 
-    def solve(self, info: Mapping[str, Any], init_action: Any = None) -> dict:
-        if self.episode < 0:
-            self.begin_episode()
-        if self.noise == "keyed":
-            self.solver.torch_gen.manual_seed(keyed_seed(self.seed, self.episode, self._t))
+    def _one(self, info: Mapping[str, Any], init_action: Any, env_ids: list[int], t: int) -> dict:
         rng = _tensor_key(self.solver.torch_gen.get_state())
-        tensors = _info_tensors(info)
+        tensors, other, dropped = _info_tensors(info)
         with _Spy(self.solver.model) as spy:
             out = self.solver.solve(info, init_action)
-        self.log.append(_solve_record(self.log, spy, out, tensors, init_action, episode=self.episode,
-                                      t=self._t, rng=rng, noise=self.noise, seed=self.seed,
+        self.log.append(_solve_record(self.log, spy, out, tensors, init_action, info_other=other,
+                                      info_unrecorded=dropped, episode=self.episode,
+                                      t=t, env_ids=env_ids, rng=rng, noise=self.noise, seed=self.seed,
                                       config=_describe(self.solver), model=self._model,
                                       reference_index=self.reference_index))
-        self._t += 1
         return out
+
+    def solve(self, info: Mapping[str, Any], init_action: Any = None) -> dict:
+        torch = _torch()
+        if self.episode < 0:
+            self.begin_episode()
+        n = len(next(iter(info.values())))
+        env_ids = [int(e) for e in (self.next_env_ids if self.next_env_ids is not None else range(n))]
+        self.next_env_ids = None
+        if len(env_ids) != n:
+            raise AuditError(f"next_env_ids names {len(env_ids)} environments for a batch of {n}")
+        if self.noise == "stream":
+            out = self._one(info, init_action, env_ids, self._t)
+            self._t += 1
+            return out
+        outs = []
+        for j, env in enumerate(env_ids):
+            k = self._per_env.get(env, 0)
+            self.solver.torch_gen.manual_seed(keyed_seed(self.seed, self.episode, env, k))
+            row = {key: _row(value, j) for key, value in info.items()}
+            outs.append(self._one(row, None if init_action is None else init_action[j:j + 1], [env], k))
+            self._per_env[env] = k + 1
+        merged = dict(outs[-1])
+        merged["actions"] = torch.cat([o["actions"] for o in outs])
+        merged["costs"] = [c for o in outs for c in o["costs"]]
+        merged["mean"], merged["var"] = [merged["actions"]], [torch.zeros_like(merged["actions"])]
+        return merged
+
+
+def _by_round(calls: list, n: int) -> list:
+    """Regroup scoring calls into one (candidates, costs) pair per round over all ``n`` rows.
+
+    A solver with ``batch_size < n`` scores sub-batch after sub-batch, each with the same
+    number of rounds; the calls of round ``r`` are concatenated in sub-batch order.
+    """
+    torch = _torch()
+    if not calls or calls[0][0].shape[0] == n:
+        return list(calls)
+    sizes, total = [], 0
+    first = calls[0][0].shape[0]
+    while total < n:
+        sizes.append(min(first, n - total))
+        total += sizes[-1]
+    per = len(calls) // len(sizes)
+    if per * len(sizes) != len(calls):
+        raise AuditError("scoring calls do not divide evenly over the solver's sub-batches")
+    rounds = []
+    for r in range(per):
+        part = [calls[i * per + r] for i in range(len(sizes))]
+        if [int(c.shape[0]) for c, _ in part] != sizes:
+            raise AuditError("scoring calls do not match the solver's sub-batch sizes")
+        rounds.append((torch.cat([c for c, _ in part]), torch.cat([k for _, k in part])))
+    return rounds
 
 
 def _solve_record(log: SolveLog, spy: _Spy, out: Mapping[str, Any], tensors: Mapping[str, Any],
@@ -301,7 +405,7 @@ def _solve_record(log: SolveLog, spy: _Spy, out: Mapping[str, Any], tensors: Map
     torch = _torch()
     ref = meta.pop("reference_index")
     rounds = []
-    for candidates, costs in spy.calls:
+    for candidates, costs in _by_round(spy.calls, int(out["actions"].shape[0])):
         index = costs.argmin(dim=1)
         best = candidates[torch.arange(candidates.shape[0]), index]
         rounds.append({"n": int(candidates.shape[1]), "costs": log.put(costs), "best_plan": log.put(best)})
@@ -312,7 +416,7 @@ def _solve_record(log: SolveLog, spy: _Spy, out: Mapping[str, Any], tensors: Map
               "costs": log.put(torch.as_tensor(out["costs"], dtype=torch.float32)),
               "sequences": spy.sequences, "envs": int(actions.shape[0])}
     if ref is not None and spy.calls:
-        candidates, costs = spy.calls[0]
+        candidates, costs = _by_round(spy.calls, int(actions.shape[0]))[0]
         record["reference"] = {"plan": log.put(candidates[:, ref]), "cost": log.put(costs[:, ref])}
     return record
 
@@ -389,10 +493,11 @@ def replay_audit(log: SolveLog, make_solver: Callable[[], Any], *, executed: int
     episodes: dict[tuple[int, int], int | None] = {}
     checked = identical = seq_audit = mismatched_costs = 0
     for rec in solves:
-        info = {k: log.get(v) for k, v in rec["info"].items()}
+        info = _info_of(log, rec)
         init = log.get(rec["init_action"]) if rec["init_action"] else None
+        ids = rec.get("env_ids") or list(range(rec["envs"]))
         if regime == "keyed":
-            solver.torch_gen.manual_seed(keyed_seed(rec["seed"], rec["episode"], rec["t"]))
+            solver.torch_gen.manual_seed(keyed_seed(rec["seed"], rec["episode"], ids[0], rec["t"]))
         with _Spy(solver.model) as spy:
             out = solver.solve(info, init)
         seq_audit += spy.sequences
@@ -402,21 +507,31 @@ def replay_audit(log: SolveLog, make_solver: Callable[[], Any], *, executed: int
         steps = executed if executed is not None else min(got.shape[1], want.shape[1])
         got_costs = torch.as_tensor(out["costs"], dtype=torch.float32)
         want_costs = log.get(rec["costs"])
-        for env in range(want.shape[0]):
+        for j, env in enumerate(ids):
             key = (rec["episode"], env)
             if episodes.setdefault(key, None) is not None:
                 continue
             checked += 1
             same = (got.shape[1] >= steps and want.shape[1] >= steps
-                    and _tensor_key(got[env, :steps]) == _tensor_key(want[env, :steps]))
+                    and _tensor_key(got[j, :steps]) == _tensor_key(want[j, :steps]))
             if same:
                 identical += 1
-                if compare_costs and _tensor_key(got_costs[env]) != _tensor_key(want_costs[env]):
+                if compare_costs and _tensor_key(got_costs[j]) != _tensor_key(want_costs[j]):
                     mismatched_costs += 1
             else:
                 episodes[key] = rec["t"]
-    return AuditReport(kind, regime, solves[0]["config"], _describe(solver), episodes, checked, identical,
-                       sum(s["sequences"] for s in solves), seq_audit, mismatched_costs)
+    notes = []
+    if regime == "stream" and any(v is not None for v in episodes.values()):
+        # one diverging episode can end at a different time and shift every other's noise
+        first = min(v for v in episodes.values() if v is not None)
+        kept = sum(v is None for v in episodes.values())
+        episodes = {k: (first if v is None else v) for k, v in episodes.items()}
+        notes.append(f"shared stream: a decision differs, so no episode is certified ({kept} had no "
+                     "differing decision of their own); record with noise='keyed' for per-episode certificates")
+    report = AuditReport(kind, regime, solves[0]["config"], _describe(solver), episodes, checked, identical,
+                         sum(s["sequences"] for s in solves), seq_audit, mismatched_costs)
+    report.notes.extend(notes)
+    return report
 
 
 def reproducibility_probe(log: SolveLog, make_solver: Callable[[], Any]) -> AuditReport:
@@ -465,8 +580,9 @@ def early_stop_audit(log: SolveLog, stop: int | Callable[[list[dict]], bool]) ->
         costs = [log.get(r["costs"]) for r in search]
         plans = [log.get(r["best_plan"]) for r in search]
         ref = log.get(rec["reference"]["cost"]) if "reference" in rec else None
-        for env in range(rec["envs"]):
-            key = (rec["episode"], env)
+        ids = rec.get("env_ids") or list(range(rec["envs"]))
+        for env, eid in enumerate(ids):
+            key = (rec["episode"], eid)
             best_cost, best_round, stats = float("inf"), 0, []
             for r, c in enumerate(costs):
                 row = c[env]
@@ -508,9 +624,10 @@ def override_summary(log: SolveLog) -> dict:
             raise AuditError("the recording has no reference plan (reference_index=None)")
         plan, cost = log.get(rec["reference"]["plan"]), log.get(rec["reference"]["cost"])
         actions, chosen = log.get(rec["actions"]), log.get(rec["costs"])
-        for env in range(rec["envs"]):
+        ids = rec.get("env_ids") or list(range(rec["envs"]))
+        for env, eid in enumerate(ids):
             over = _tensor_key(plan[env].to(actions.dtype)) != _tensor_key(actions[env])
-            rows.append({"episode": rec["episode"], "t": rec["t"], "env": env, "overridden": over,
+            rows.append({"episode": rec["episode"], "t": rec["t"], "env": eid, "overridden": over,
                          "margin": float(cost[env]) - float(chosen[env])})
     n, k = len(rows), sum(r["overridden"] for r in rows)
     by_episode: dict[tuple[int, int], int] = {}

@@ -72,18 +72,32 @@ class ToyEnv:
         return [bool(d < dist.median()) for d in dist]
 
 
-def run(factory, *, noise="stream", episodes=2, seed=0):
-    """A closed-loop run; returns the log and the executed plans per (episode, env, solve)."""
+def run(factory, *, noise="stream", episodes=2, seed=0, dropout=False):
+    """A closed-loop run; returns the log and the executed plans per (episode, env, solve).
+
+    With ``dropout`` an environment stops being planned once its last executed plan has a
+    positive first entry: which environments are in the batch then depends on the
+    trajectories, as in an evaluation loop that drops terminated environments.
+    """
     recorder = SolveRecorder(factory(), noise=noise, seed=seed)
     executed = {}
     for episode in range(episodes):
         env = ToyEnv(100 + episode)
         recorder.begin_episode()
+        alive = list(range(N_ENVS))
         for t in range(SOLVES):
-            plan = recorder.solve(env.info())["actions"]
-            for e in range(N_ENVS):
-                executed[(episode, e, t)] = plan[e].clone()
-            env.step(plan)
+            if not alive:
+                break
+            info = {k: v[alive] for k, v in env.info().items()}
+            recorder.next_env_ids = alive
+            plan = recorder.solve(info)["actions"]
+            full = torch.zeros(N_ENVS, HORIZON, ACTION)
+            for j, e in enumerate(alive):
+                executed[(episode, e, t)] = plan[j].clone()
+                full[e] = plan[j]
+            env.step(full)
+            if dropout:
+                alive = [e for j, e in enumerate(alive) if not plan[j, 0, 0] > 0]
         recorder.set_outcomes(env.success())
     return recorder.log, executed
 
@@ -91,7 +105,7 @@ def run(factory, *, noise="stream", episodes=2, seed=0):
 @pytest.mark.parametrize("noise", ["stream", "keyed"])
 def test_a_recording_verifies_and_reproduces_byte_for_byte(noise):
     log, _ = run(make(), noise=noise)
-    assert log.verify() == [] and len(log.solves()) == 2 * SOLVES
+    assert log.verify() == [] and len(log.solves()) == 2 * SOLVES * (N_ENVS if noise == "keyed" else 1)
     probe = reproducibility_probe(log, make())
     assert probe.ok and probe.notes == []
     assert probe.decisions_checked == probe.decisions_identical == 2 * SOLVES * N_ENVS
@@ -107,27 +121,46 @@ def test_the_probe_reports_other_weights_and_a_wrong_seed():
     assert any("weights differ" in n for n in reproducibility_probe(log, lambda: solver).notes)
 
 
+@pytest.mark.parametrize("dropout", [False, True])
 @pytest.mark.parametrize("noise", ["stream", "keyed"])
-@pytest.mark.parametrize("change", [dict(n_steps=1), dict(num_samples=8), dict(topk=2), dict(n_steps=2)])
-def test_certified_episodes_are_byte_identical_when_the_other_planner_really_runs(noise, change):
-    """The induction argument, checked against a real closed-loop run of the other planner."""
-    log, executed = run(make(), noise=noise)
+@pytest.mark.parametrize("change", [dict(n_steps=1), dict(num_samples=8), dict(topk=2), dict(std_cap=5.0)])
+def test_certified_episodes_are_byte_identical_when_the_other_planner_really_runs(noise, change, dropout):
+    """The induction argument, checked against a real closed-loop run of the other planner,
+    with and without environments dropping out of the batch."""
+    log, executed = run(make(), noise=noise, dropout=dropout)
     report = replay_audit(log, make(**change))
-    other_log, other_executed = run(make(**change), noise=noise)
-    base_out, other_out = log.outcomes(), other_log.outcomes()
-    assert set(report.episodes) == {(ep, e) for ep in range(2) for e in range(N_ENVS)}
+    other_log, other_executed = run(make(**change), noise=noise, dropout=dropout)
+    planned = {(ep, e) for (ep, e, _t) in executed}
+    assert set(report.episodes) == planned
     for (episode, env), first in report.episodes.items():
-        differs = [t for t in range(SOLVES)
-                   if not torch.equal(executed[(episode, env, t)], other_executed[(episode, env, t)])]
-        if first is None:  # certified: the whole trajectory and the outcome are the recorded ones
-            assert differs == []
-        else:  # the audit names exactly the first solve at which the real run departs
-            assert differs and differs[0] == first
-    # the toy outcome is relative to the batch (a median), so compare whole-batch outcomes
-    for episode in range(2):
-        if all(report.episodes[(episode, e)] is None for e in range(N_ENVS)):
-            assert all(base_out[(episode, e)] == other_out[(episode, e)] for e in range(N_ENVS))
-    assert report.decisions_checked == report.decisions_identical + len(report.must_rerun)
+        mine = {t: p for (ep, e, t), p in executed.items() if (ep, e) == (episode, env)}
+        theirs = {t: p for (ep, e, t), p in other_executed.items() if (ep, e) == (episode, env)}
+        if first is None:  # certified: the real run has the same solves and the same bytes
+            assert mine.keys() == theirs.keys()
+            assert all(torch.equal(mine[t], theirs[t]) for t in mine)
+        elif noise == "keyed":  # the audit names exactly the first solve the real run departs at
+            assert all(torch.equal(mine[t], theirs[t]) for t in range(first))
+            assert first not in theirs or not torch.equal(mine[first], theirs[first])
+    if noise == "stream" and report.must_rerun:  # a shared stream certifies all or nothing
+        assert report.certified_identical == [] and report.notes
+    if change == dict(std_cap=5.0):  # a parameter that never binds: everything is certified
+        assert report.must_rerun == [] and log.outcomes() == other_log.outcomes()
+
+
+def test_a_shared_stream_couples_episodes_and_keyed_noise_does_not():
+    """Under the shared stream, dropping one environment from the batch changes the plans
+    of the others; under keyed noise it does not."""
+    def plans(noise, alive):
+        recorder = SolveRecorder(make()(), noise=noise)
+        info = {k: v[alive] for k, v in ToyEnv(100).info().items()}
+        recorder.next_env_ids = alive
+        out = recorder.solve(info)["actions"]
+        return {e: out[j] for j, e in enumerate(alive)}
+    everyone, without_zero = list(range(N_ENVS)), list(range(1, N_ENVS))
+    stream_all, stream_less = plans("stream", everyone), plans("stream", without_zero)
+    keyed_all, keyed_less = plans("keyed", everyone), plans("keyed", without_zero)
+    assert all(torch.equal(keyed_all[e], keyed_less[e]) for e in without_zero)
+    assert not any(torch.equal(stream_all[e], stream_less[e]) for e in without_zero)
 
 
 def test_the_audit_separates_certified_from_diverging_episodes():
@@ -160,11 +193,11 @@ def test_early_stop_is_exact_from_the_recorded_scores_and_costs_no_model_call():
     from jepadag.adapters.planner_audit import keyed_seed
     agree = compared = 0
     for rec in log.solves():
-        solver.torch_gen.manual_seed(keyed_seed(rec["seed"], rec["episode"], rec["t"]))
+        solver.torch_gen.manual_seed(keyed_seed(rec["seed"], rec["episode"], rec["env_ids"][0], rec["t"]))
         out = solver.solve({k: log.get(v) for k, v in rec["info"].items()})
         round_one = log.get(rec["rounds"][0]["costs"])
         best = log.get(rec["rounds"][0]["best_plan"])
-        for env in range(N_ENVS):
+        for env in range(rec["envs"]):
             if abs(out["costs"][env] - float(round_one[env].min())) == 0.0:
                 compared += 1
                 agree += int(torch.equal(out["actions"][env], best[env]))
@@ -228,3 +261,22 @@ def test_paired_outcomes_counts_rescues_and_harms_with_an_exact_test():
     assert result["p_value"] == pytest.approx(2 * (1 + 7) / 2 ** 7)
     with pytest.raises(AuditError):
         paired_outcomes(base, SolveLog())
+
+
+def test_a_solver_that_plans_one_environment_per_sub_batch_is_regrouped_by_round():
+    """The released Guarded A configuration uses batch_size=1: scoring calls arrive per
+    environment and must be regrouped into rounds over the whole batch."""
+    def one_by_one():
+        solver = GuardedCEMSolver(MODEL, batch_size=1, var_scale=0.25, seed=5, **FULL)
+        solver.configure(action_space=Box(-1, 1, shape=(N_ENVS, ACTION)), n_envs=N_ENVS,
+                         config=types.SimpleNamespace(horizon=HORIZON, action_block=1))
+        return solver
+    recorder = SolveRecorder(one_by_one())
+    out = recorder.solve(ToyEnv(100).info())
+    rec = recorder.log.solves()[0]
+    assert [r["n"] for r in rec["rounds"]] == [16, 16, 16, 1]
+    assert recorder.log.get(rec["rounds"][0]["costs"]).shape == (N_ENVS, 16)
+    summary = override_summary(recorder.log)
+    assert summary["decisions"] == N_ENVS
+    assert summary["overridden"] == N_ENVS - int(out["timing"]["selected_reference"])
+    assert reproducibility_probe(recorder.log, one_by_one).ok

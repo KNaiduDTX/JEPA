@@ -1,0 +1,204 @@
+{
+ "_meta": {
+  "archive_sha256": "4fc8cd34768ddc431cf0138d8016a1e65330ae1cd5bd060f0846cebe39c0611d",
+  "checkpoint": "INTACT-JEPA/INTACT@intact-goal-e1-single-p77-v1 intact_goal_tworoom_s0_p77_v1/weights_epoch_1.pt",
+  "device": "cpu",
+  "direct_success": 98,
+  "episodes": 100,
+  "evaluation_seed": 0,
+  "guarded_success_keyed": 99,
+  "guarded_success_stream": 99,
+  "note": "config.json for the checkpoint was generated from config/train/model/intact.yaml (the archive ships weights only); strict state_dict load passed",
+  "planner": "Guarded A 128x3, top-16, sigma 0.25, batch_size 1",
+  "protocol": "official (eval.py unmodified, wrapped by jepadag.experiments.intact_eval_record)",
+  "task": "tworoom",
+  "torch": "2.15.0"
+ },
+ "early_stop_1": {
+  "certified_identical": 14,
+  "cost_mismatches": 0,
+  "decisions_checked": 101,
+  "decisions_identical": 15,
+  "episodes": 100,
+  "kind": "early_stop",
+  "must_rerun": 86,
+  "notes": [
+   "sequences the early-stopping planner would have scored: 14592",
+   "zero model calls were made by this audit"
+  ],
+  "regime": "keyed",
+  "sequences_audit": 0,
+  "sequences_recorded": 43890
+ },
+ "early_stop_2": {
+  "certified_identical": 33,
+  "cost_mismatches": 0,
+  "decisions_checked": 104,
+  "decisions_identical": 37,
+  "episodes": 100,
+  "kind": "early_stop",
+  "must_rerun": 67,
+  "notes": [
+   "sequences the early-stopping planner would have scored: 29184",
+   "zero model calls were made by this audit"
+  ],
+  "regime": "keyed",
+  "sequences_audit": 0,
+  "sequences_recorded": 43890
+ },
+ "early_stop_3": {
+  "certified_identical": 77,
+  "cost_mismatches": 0,
+  "decisions_checked": 112,
+  "decisions_identical": 89,
+  "episodes": 100,
+  "kind": "early_stop",
+  "must_rerun": 23,
+  "notes": [
+   "sequences the early-stopping planner would have scored: 43776",
+   "zero model calls were made by this audit"
+  ],
+  "regime": "keyed",
+  "sequences_audit": 0,
+  "sequences_recorded": 43890
+ },
+ "override_guarded_keyed": {
+  "decisions": 114,
+  "episodes": 100,
+  "episodes_never_overridden": 1,
+  "margin_max": 458.1351704597473,
+  "margin_median": 8.378310680389404,
+  "margin_min": 0.0,
+  "overridden": 113,
+  "override_rate": 0.9912280701754386
+ },
+ "override_guarded_stream": {
+  "decisions": 114,
+  "episodes": 100,
+  "episodes_never_overridden": 0,
+  "margin_max": 457.63475370407104,
+  "margin_median": 8.328801155090332,
+  "margin_min": 0.33116626739501953,
+  "overridden": 114,
+  "override_rate": 1.0
+ },
+ "paired_direct_vs_guarded_keyed": {
+  "both_fail": 1,
+  "both_succeed": 98,
+  "harmed": [],
+  "p_value": 1.0,
+  "pairs": 100,
+  "rescued": [
+   [
+    0,
+    74
+   ]
+  ],
+  "unpaired": 0
+ },
+ "paired_direct_vs_guarded_stream": {
+  "both_fail": 1,
+  "both_succeed": 98,
+  "harmed": [],
+  "p_value": 1.0,
+  "pairs": 100,
+  "rescued": [
+   [
+    0,
+    74
+   ]
+  ],
+  "unpaired": 0
+ },
+ "paired_stream_vs_keyed": {
+  "both_fail": 1,
+  "both_succeed": 99,
+  "harmed": [],
+  "p_value": 1.0,
+  "pairs": 100,
+  "rescued": [],
+  "unpaired": 0
+ },
+ "probe_guarded_keyed": {
+  "certified_identical": 100,
+  "cost_mismatches": 0,
+  "decisions_checked": 114,
+  "decisions_identical": 114,
+  "episodes": 100,
+  "kind": "reproducibility",
+  "must_rerun": 0,
+  "notes": [],
+  "ok": true,
+  "regime": "keyed",
+  "seconds": 92.5,
+  "sequences_audit": 43890,
+  "sequences_recorded": 43890
+ },
+ "probe_guarded_stream": {
+  "certified_identical": 100,
+  "cost_mismatches": 0,
+  "decisions_checked": 114,
+  "decisions_identical": 114,
+  "episodes": 100,
+  "kind": "reproducibility",
+  "must_rerun": 0,
+  "notes": [],
+  "ok": true,
+  "regime": "stream",
+  "seconds": 85.6,
+  "sequences_audit": 43890,
+  "sequences_recorded": 43890
+ },
+ "replay_n_steps=1": {
+  "certified_identical": 12,
+  "cost_mismatches": 0,
+  "decisions_checked": 101,
+  "decisions_identical": 13,
+  "episodes": 100,
+  "kind": "replay",
+  "must_rerun": 88,
+  "regime": "keyed",
+  "seconds": 46.0,
+  "sequences_audit": 14706,
+  "sequences_recorded": 43890
+ },
+ "replay_n_steps=2": {
+  "certified_identical": 28,
+  "cost_mismatches": 0,
+  "decisions_checked": 104,
+  "decisions_identical": 32,
+  "episodes": 100,
+  "kind": "replay",
+  "must_rerun": 72,
+  "regime": "keyed",
+  "seconds": 68.6,
+  "sequences_audit": 29298,
+  "sequences_recorded": 43890
+ },
+ "replay_num_samples=64": {
+  "certified_identical": 4,
+  "cost_mismatches": 0,
+  "decisions_checked": 101,
+  "decisions_identical": 5,
+  "episodes": 100,
+  "kind": "replay",
+  "must_rerun": 96,
+  "regime": "keyed",
+  "seconds": 66.3,
+  "sequences_audit": 22002,
+  "sequences_recorded": 43890
+ },
+ "replay_topk=8": {
+  "certified_identical": 9,
+  "cost_mismatches": 0,
+  "decisions_checked": 101,
+  "decisions_identical": 10,
+  "episodes": 100,
+  "kind": "replay",
+  "must_rerun": 91,
+  "regime": "keyed",
+  "seconds": 94.0,
+  "sequences_audit": 43890,
+  "sequences_recorded": 43890
+ }
+}
