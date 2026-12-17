@@ -615,7 +615,9 @@ def override_summary(log: SolveLog) -> dict:
 
     Per solve and environment: ``overridden`` iff the chosen plan's bytes differ from the
     reference plan's; ``margin`` = reference cost − chosen cost (the model's own estimate of
-    the improvement; it says nothing about the real outcome).
+    the improvement; it says nothing about the real outcome); ``displacement`` = root mean
+    square difference between the chosen and the reference plan, in the planner's action
+    units (compare with ``initial_std``, the search's starting noise scale).
     """
     solves = _check_log(log)
     rows = []
@@ -627,13 +629,18 @@ def override_summary(log: SolveLog) -> dict:
         ids = rec.get("env_ids") or list(range(rec["envs"]))
         for env, eid in enumerate(ids):
             over = _tensor_key(plan[env].to(actions.dtype)) != _tensor_key(actions[env])
+            moved = (actions[env].double() - plan[env].double().cpu()).pow(2).mean().sqrt()
             rows.append({"episode": rec["episode"], "t": rec["t"], "env": eid, "overridden": over,
-                         "margin": float(cost[env]) - float(chosen[env])})
+                         "margin": float(cost[env]) - float(chosen[env]),
+                         "reference_cost": float(cost[env]), "displacement": float(moved)})
     n, k = len(rows), sum(r["overridden"] for r in rows)
     by_episode: dict[tuple[int, int], int] = {}
     for r in rows:
         by_episode[(r["episode"], r["env"])] = by_episode.get((r["episode"], r["env"]), 0) + r["overridden"]
+    moved = sorted(r["displacement"] for r in rows)
+    sigma = solves[0]["config"].get("var_scale")
     return {"decisions": n, "overridden": k, "override_rate": (k / n if n else None),
+            "displacement_median": moved[len(moved) // 2] if moved else None, "initial_std": sigma,
             "episodes": len(by_episode), "episodes_never_overridden": sum(v == 0 for v in by_episode.values()),
             "rows": rows}
 
