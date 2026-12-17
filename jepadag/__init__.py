@@ -1,0 +1,316 @@
+"""jepadag -- an event-sourced, replay-exact DAG substrate for JEPA world-model systems.
+
+The core (standard library only) provides:
+
+* :mod:`jepadag.canonical` -- strict canonical JSON with a codec registry (J1);
+* :mod:`jepadag.log` -- hash-chained append-only event logs, in memory or SQLite (J0);
+* :mod:`jepadag.graph` -- SSA node specs and the graph as a pure fold of the log (J2, J3);
+* :mod:`jepadag.activities` -- content-addressed activities and the executor context (J4);
+* :mod:`jepadag.runner` -- fail-closed dispatch, strict replay verification and exact
+  counterfactuals (J3, J4, J5);
+* :mod:`jepadag.determinism` -- fingerprints, regimes, probes and keyed RNG (J8).
+
+On top of the core (also standard library only, re-exported here):
+
+* :mod:`jepadag.selectors` -- pure phi-merge selectors with content-addressed identity (J6);
+* :mod:`jepadag.attribution` -- exact Shapley / LOO / axioms and the verifier-player game;
+* :mod:`jepadag.audit` -- exact dilution classification of recorded merges;
+* :mod:`jepadag.hybrid` -- LLM-System-1 / JEPA-System-2 graphs: the validity-filtered phi
+  executor (J7, J6), proposer/verifier executors, offline phi re-evaluation and attribution;
+* :mod:`jepadag.variance` -- per-node flip rates by exact counterfactual resampling.
+
+Adapters are imported explicitly: :mod:`jepadag.adapters.dyndag` (DYNDAG store audit,
+standard library only) and :mod:`jepadag.adapters.intact` (torch, imported lazily).
+Importing :mod:`jepadag` never imports torch.
+"""
+
+from ._version import LOG_FORMAT, __version__
+from .activities import (
+    FAILED_INPUT_KEY,
+    ActivityConflict,
+    ActivityError,
+    ActivityRecord,
+    ActivityStore,
+    Context,
+    UnpinnedActivityError,
+    activity_key,
+    failed_input_record,
+    is_failed_input,
+)
+from .attribution import (
+    MAX_PLAYERS,
+    Game,
+    HelpHurt,
+    argmin_closed_form,
+    check_axioms,
+    efficiency_ok,
+    game_from_selector,
+    help_hurt,
+    loo,
+    net_identity_check,
+    null_player_ok,
+    null_players,
+    rank_game,
+    shapley,
+    symmetric_pairs,
+    symmetry_ok,
+    verifier_player_game,
+)
+from .audit import (
+    DILUTION_KINDS,
+    DilutionClass,
+    audit_runs,
+    classify_dilution,
+    count_distinct_orderings,
+    distinct_orderings,
+    numeric_judge,
+)
+from .canonical import (
+    SerializationError,
+    canonical_bytes,
+    canonical_dumps,
+    canonical_loads,
+    decode,
+    register_codec,
+    roundtrip,
+    sha256_hex,
+    to_canonical,
+    unregister_codec,
+)
+from .determinism import (
+    REGIMES,
+    classify_regime,
+    fingerprint,
+    is_exact_regime,
+    probe,
+    rng_for,
+    seed_for,
+)
+from .graph import (
+    CycleError,
+    Graph,
+    GraphError,
+    JoinSpec,
+    NodeRecord,
+    NodeSpec,
+    NodeState,
+    WriteOnceError,
+    natural_sort_key,
+    split_id,
+)
+from .hybrid import (
+    PHI_RESERVED_KEYS,
+    NonFiniteEnergy,
+    PhiError,
+    PhiEvaluation,
+    PhiExecutor,
+    PhiGame,
+    PhiReplayMismatch,
+    PhiView,
+    ProposerExecutor,
+    ValidityFilter,
+    ValidityReport,
+    VerifierExecutor,
+    build_s1s2,
+    phi_game,
+    reevaluate_phi,
+    verifier_ledger,
+)
+from .log import (
+    GENESIS_HASH,
+    ChainError,
+    Event,
+    EventLog,
+    EventType,
+    MemoryLog,
+    SQLiteLog,
+    verify_events,
+)
+from .runner import (
+    CallCounts,
+    ConfigurationError,
+    CounterfactualViolation,
+    ExecutionResult,
+    OutputContractError,
+    ReplayMismatch,
+    ReplayReport,
+    Runner,
+    RunnerError,
+    RunResult,
+    TerminalError,
+    load_run,
+    verify_run,
+)
+from .selectors import (
+    SELECTOR_TYPES,
+    TIE_BREAKS,
+    ArgminEnergy,
+    Candidate,
+    EmptyCandidates,
+    EnergyAnchored,
+    EnergyTieBreakMajority,
+    EnergyWeightedVote,
+    GreedyAnchored,
+    MajorityVote,
+    MalformedCandidate,
+    Selection,
+    Selector,
+    SelectorError,
+    SelectorIdentityMismatch,
+    SelectorRegistry,
+    UnknownSelector,
+    candidates_from_outputs,
+    get_normalizer,
+    normalizer_names,
+    order_candidates,
+    register_normalizer,
+    register_selector_type,
+    selector_from_spec,
+    selector_identity,
+)
+from .selectors import VERSION as SELECTOR_VERSION
+from .variance import FlipRate, ResampleOutcome, node_flip_rate, terminal_outcome
+
+__all__ = [
+    "__version__",
+    "LOG_FORMAT",
+    # canonical
+    "SerializationError",
+    "canonical_bytes",
+    "canonical_dumps",
+    "canonical_loads",
+    "decode",
+    "register_codec",
+    "roundtrip",
+    "sha256_hex",
+    "to_canonical",
+    "unregister_codec",
+    # log
+    "GENESIS_HASH",
+    "ChainError",
+    "Event",
+    "EventLog",
+    "EventType",
+    "MemoryLog",
+    "SQLiteLog",
+    "verify_events",
+    # graph
+    "CycleError",
+    "Graph",
+    "GraphError",
+    "JoinSpec",
+    "NodeRecord",
+    "NodeSpec",
+    "NodeState",
+    "WriteOnceError",
+    "natural_sort_key",
+    "split_id",
+    # activities
+    "FAILED_INPUT_KEY",
+    "ActivityConflict",
+    "ActivityError",
+    "ActivityRecord",
+    "ActivityStore",
+    "Context",
+    "UnpinnedActivityError",
+    "activity_key",
+    "failed_input_record",
+    "is_failed_input",
+    # runner
+    "CallCounts",
+    "ConfigurationError",
+    "CounterfactualViolation",
+    "ExecutionResult",
+    "OutputContractError",
+    "ReplayMismatch",
+    "ReplayReport",
+    "RunnerError",
+    "RunResult",
+    "Runner",
+    "TerminalError",
+    "load_run",
+    "verify_run",
+    # determinism
+    "REGIMES",
+    "classify_regime",
+    "fingerprint",
+    "is_exact_regime",
+    "probe",
+    "rng_for",
+    "seed_for",
+    # selectors
+    "SELECTOR_TYPES",
+    "SELECTOR_VERSION",
+    "TIE_BREAKS",
+    "ArgminEnergy",
+    "Candidate",
+    "EmptyCandidates",
+    "EnergyAnchored",
+    "EnergyTieBreakMajority",
+    "EnergyWeightedVote",
+    "GreedyAnchored",
+    "MajorityVote",
+    "MalformedCandidate",
+    "Selection",
+    "Selector",
+    "SelectorError",
+    "SelectorIdentityMismatch",
+    "SelectorRegistry",
+    "UnknownSelector",
+    "candidates_from_outputs",
+    "get_normalizer",
+    "normalizer_names",
+    "order_candidates",
+    "register_normalizer",
+    "register_selector_type",
+    "selector_from_spec",
+    "selector_identity",
+    # attribution
+    "MAX_PLAYERS",
+    "Game",
+    "HelpHurt",
+    "argmin_closed_form",
+    "check_axioms",
+    "efficiency_ok",
+    "game_from_selector",
+    "help_hurt",
+    "loo",
+    "net_identity_check",
+    "null_player_ok",
+    "null_players",
+    "rank_game",
+    "shapley",
+    "symmetric_pairs",
+    "symmetry_ok",
+    "verifier_player_game",
+    # audit
+    "DILUTION_KINDS",
+    "DilutionClass",
+    "audit_runs",
+    "classify_dilution",
+    "count_distinct_orderings",
+    "distinct_orderings",
+    "numeric_judge",
+    # hybrid
+    "PHI_RESERVED_KEYS",
+    "NonFiniteEnergy",
+    "PhiError",
+    "PhiEvaluation",
+    "PhiExecutor",
+    "PhiGame",
+    "PhiReplayMismatch",
+    "PhiView",
+    "ProposerExecutor",
+    "ValidityFilter",
+    "ValidityReport",
+    "VerifierExecutor",
+    "build_s1s2",
+    "phi_game",
+    "reevaluate_phi",
+    "verifier_ledger",
+    # variance
+    "FlipRate",
+    "ResampleOutcome",
+    "node_flip_rate",
+    "terminal_outcome",
+]
