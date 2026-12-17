@@ -85,6 +85,15 @@ Effects
   entry for the activity kind.  This protects only activities that declare an effect; an
   undeclared activity is re-executed as before.
 
+Versioned state
+  ``Runner(..., state=<registry>)`` (see :mod:`jepadag.state`; the runner only uses the
+  registry's ``heads()``, ``version_of()`` and ``session()``) binds every registered store
+  to one version when a run starts and logs the binding in ``RUN_STARTED`` (``"state"``,
+  present only when a store is bound).  ``ctx.read_state`` / ``ctx.write_state`` are
+  recorded as activities that name the exact version.  A counterfactual inherits the
+  source run's binding, never the stores' live heads; ``replace_state`` changes it
+  (do(state)) and re-executes the nodes that accessed the store at the binding.
+
 Write-through
   Activity events are appended to the log from inside :meth:`Context.record`, before the
   result is returned to the executor, so an interrupt inside an executor keeps the
@@ -790,6 +799,10 @@ _SUPERSEDES = {
 }
 
 
+#: Activity kinds of versioned-state accesses (written by :mod:`jepadag.state`).
+_STATE_KINDS = ("state.read", "state.write")
+
+
 @dataclass
 class _Intervention:
     """One intervention of a counterfactual plan (``index`` is its position in the spec's
@@ -1025,6 +1038,13 @@ class Runner:
     canonical dict has that descriptor logged in ``RUN_STARTED`` (``"executors"``:
     ``{kind: descriptor}``, omitted when no executor declares one) and folded into the
     default run id.  The identity of an executor without ``describe()`` is not recorded.
+
+    ``state`` is a registry of versioned stores (:class:`jepadag.state.StateRegistry`, or
+    any object with ``heads() -> {store_id: version}``, ``version_of(store_id, value) ->
+    version`` and ``session(advance=bool)``).  When given and non-empty, each run
+    logs ``"state": {store_id: version}`` in ``RUN_STARTED`` (and folds it into the default
+    run id) and executors may call ``ctx.read_state`` / ``ctx.write_state``.  Without it
+    nothing about a run or its log changes.
     """
 
     def __init__(
@@ -1037,9 +1057,14 @@ class Runner:
         run_seed: Any = 0,
         validators: Mapping[str, Callable[[dict], Any]] | None = None,
         effects: Mapping[str, str] | None = None,
+        state: Any = None,
     ) -> None:
         if not isinstance(log, EventLog):
             raise TypeError("log must be an EventLog")
+        if state is not None and not all(
+            callable(getattr(state, name, None)) for name in ("heads", "version_of", "session")
+        ):
+            raise TypeError("state must provide heads(), version_of() and session() (a StateRegistry)")
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be an int >= 0")
         for kind, fn in registry.items():
@@ -1059,6 +1084,7 @@ class Runner:
         self.run_seed = as_tree(run_seed)
         self.validators: dict[str, Callable[[dict], Any]] = dict(validators or {})
         self.effects: dict[str, str] = {k: table[k] for k in sorted(table)}
+        self.state = state
 
     # ================================================================== public API
     def run(
@@ -1098,6 +1124,8 @@ class Runner:
             "terminal": terminal,
         }
         self._declare(basis, start)
+        if self.state is not None:
+            self._declare_state(basis, start, self.state.heads())
         rid = self._new_run_id(run_id, basis)
         session = _Session(self.log, rid, self.run_seed, None)
         return self._execute(session, start, specs, terminal)
@@ -1120,6 +1148,7 @@ class Runner:
         strict_targets: bool = False,
         allow_effects: Iterable[str] = (),
         effect_handlers: Mapping[str, Callable[[Any], Any]] | None = None,
+        replace_state: Mapping[str, Any] | None = None,
     ) -> RunResult:
         """Re-run ``source_run_id`` under an intervention, re-executing only the cone.
 
@@ -1201,6 +1230,22 @@ class Runner:
         Only activities that declare an effect (per call or through the runner's
         ``effects`` table) are protected.
 
+        Versioned state.  The counterfactual runs under the state binding the source
+        logged (``RUN_STARTED["state"]``), not under the stores' live heads, and logs its
+        own binding the same way.  ``replace_state`` maps a store id to a version (a
+        digest or a ``{"store", "version"}`` reference) that the runner's state registry
+        holds: do(state).  Every source node that recorded a ``state.read`` /
+        ``state.write`` activity on that store *at the run binding* is re-executed (it is
+        logged as a ``resample`` target by id, unless another intervention already targets
+        it) and reads the new version; reads at an explicit reference are untouched unless
+        the reference itself changes upstream.  A version equal to the source binding is
+        a no-op.  The spec records ``replace_state`` and ``state_affected``.  Writes of a
+        counterfactual are stored as versions but never move a store's head.  The call
+        raises :class:`ConfigurationError` when ``replace_state`` is given without a state
+        registry, or when (without ``reuse_unchanged``) a node that will be re-executed
+        accessed a store the registry does not hold or a bound version it has lost; under
+        ``reuse_unchanged`` such a node fails at run time instead.
+
         Chained counterfactuals.  The ``remove``/``replace_outputs``/``replace_params``
         targets a counterfactual source logged are inherited as targets: they bind a fresh
         node the source did not have, or one on which the source shows the intervention.
@@ -1260,6 +1305,30 @@ class Runner:
         verify_run(self.log, source_run_id, strict=True)
         order = lambda ids: sorted(ids, key=source.natural_key)  # noqa: E731
 
+        # ---- do(state) ------------------------------------------------------------------
+        source_info = source.run_info if isinstance(source.run_info, dict) else {}
+        source_binding = dict(source_info.get("state") or {})
+        state_map: dict[str, str] = {}
+        if replace_state is not None and not isinstance(replace_state, Mapping):
+            raise TypeError("replace_state must map store ids to versions")
+        for store_id in sorted(dict(replace_state or {}), key=str):
+            if self.state is None:
+                raise ConfigurationError("replace_state needs a runner built with state=<registry>")
+            version = self.state.version_of(store_id, replace_state[store_id])  # type: ignore[index]
+            if source_binding.get(store_id) != version:
+                state_map[store_id] = version
+        binding = {**source_binding, **state_map}
+        state_ids = [
+            n for n in source.nodes
+            if any(
+                act.kind in _STATE_KINDS
+                and isinstance(act.request, dict)
+                and act.request.get("at") == "run"
+                and act.request.get("store") in state_map
+                for act in source.activities.get(n, {}).values()
+            )
+        ]
+
         # ---- explicit interventions -------------------------------------------------
         def resolve(target: Target) -> list[str]:
             if target.by == "id":
@@ -1289,6 +1358,12 @@ class Runner:
             "replace_executors": list(exec_map),
             "resample": list(dict.fromkeys(list(resample_targets) + list(seed_map))),
         }
+        if state_ids:
+            # Nodes that accessed a replaced store at the run binding are re-executed: they
+            # join the resample group unless another group already intervenes on them.
+            taken = {n for op, ts in groups.items() if op != "resample" for t in ts for n in resolve(t)}
+            extra = [Target.id(n) for n in order(state_ids) if n not in taken]
+            groups["resample"] = list(dict.fromkeys(groups["resample"] + extra))
         resolved = {t: resolve(t) for ts in groups.values() for t in ts}
         hit = {op: frozenset(n for t in ts for n in resolved[t]) for op, ts in groups.items()}
         names = list(groups)
@@ -1518,6 +1593,8 @@ class Runner:
                 if iv is not None and iv.op == "replace_executors":
                     continue
                 for act in source.activities.get(nid, {}).values():
+                    if act.kind in _STATE_KINDS and isinstance(act.request, dict):
+                        self._check_state_access(nid, act.request, binding)
                     effect = act.effect if act.effect is not None else self.effects.get(act.kind)
                     if effect in NON_REEXECUTABLE_EFFECTS and effect not in allowed and act.kind not in handlers:
                         raise CounterfactualViolation(
@@ -1563,6 +1640,8 @@ class Runner:
             },
             "allow_effects": sorted(allowed),
             "effect_handlers": {},
+            "replace_state": {k: state_map[k] for k in sorted(state_map)},
+            "state_affected": order(state_ids),
         }
         for act_kind in sorted(handlers):
             record: dict[str, Any] = {"name": _callable_name(handlers[act_kind])}
@@ -1589,6 +1668,7 @@ class Runner:
             "counterfactual": spec,
         }
         self._declare(basis, start)
+        self._declare_state(basis, start, binding)
         rid = self._new_run_id(run_id, basis)
         session = _Session(self.log, rid, seed, plan)
         return self._execute(session, start, specs, terminal)
@@ -1675,6 +1755,58 @@ class Runner:
         if self.effects:
             basis["effects"] = dict(self.effects)
             start["effects"] = dict(self.effects)
+
+    @staticmethod
+    def _declare_state(basis: dict, start: dict, binding: Mapping[str, Any]) -> None:
+        """Add the state binding ``{store_id: version}`` (only when non-empty) to the
+        run-id basis and to the ``RUN_STARTED`` payload."""
+        if not binding:
+            return
+        for store_id, version in binding.items():
+            if not isinstance(store_id, str) or not store_id or not isinstance(version, str) or not version:
+                raise ConfigurationError("a state binding maps store ids to version digests (str)")
+        ordered = {store_id: binding[store_id] for store_id in sorted(binding)}
+        basis["state"] = dict(ordered)
+        start["state"] = dict(ordered)
+
+    def _check_state_access(self, nid: str, request: Mapping[str, Any], binding: Mapping[str, Any]) -> None:
+        """Before a counterfactual starts: a node that will be re-executed accessed a
+        versioned store in the source, so the registry must hold the store and, for an
+        access at the run binding, the bound version."""
+        store_id = request.get("store")
+        problem = None
+        if self.state is None:
+            problem = "the runner has no state registry"
+        else:
+            try:
+                if request.get("at") == "run":
+                    self.state.version_of(store_id, binding.get(store_id))
+                elif store_id not in self.state:
+                    problem = "the runner's state registry does not hold that store"
+            except TypeError:
+                pass  # a registry without membership test: the run-time access decides
+            except Exception as exc:  # unknown store or lost version
+                problem = f"{type(exc).__name__}: {exc}"
+        if problem is not None:
+            raise ConfigurationError(
+                f"the counterfactual would re-execute node {nid}, which accessed versioned state "
+                f"store {store_id!r} in the source run, but {problem}"
+            )
+
+    def _state_session(self, s: _Session) -> Any:
+        """The ``ctx.state`` of one node attempt (``None`` without a registry).  Only a
+        plain run may move a store's head."""
+        if self.state is None:
+            return None
+        return self.state.session(advance=s.plan is None)
+
+    @staticmethod
+    def _state_binding(s: _Session) -> dict:
+        """The binding this run logged in ``RUN_STARTED`` (so a resumed run and a
+        counterfactual read what was bound, never the live heads)."""
+        info = s.graph.run_info if isinstance(s.graph.run_info, dict) else {}
+        binding = info.get("state")
+        return dict(binding) if isinstance(binding, dict) else {}
 
     def _new_run_id(self, run_id: str | None, basis: dict) -> str:
         if run_id is not None:
@@ -1948,6 +2080,8 @@ class Runner:
                 # Write-through: the activity is in the log before the executor sees its result.
                 sink=lambda typ, payload: s.emit(typ, nid, payload),
                 address=rec.address,
+                state=self._state_session(s),
+                state_binding=self._state_binding(s),
             )
             if isinstance(ctx, _HandlerContext) and s.plan is not None:
                 ctx.handlers = s.plan.effect_handlers

@@ -96,6 +96,8 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, Iterator, Mapping, Sequence
 
 from ..activities import Context
+from .. import blobs as _blobs
+from ..blobs import BlobError, BlobRef, MissingBlob, get_tensor_bytes, put_tensor_bytes
 from ..canonical import SerializationError, canonical_bytes, register_codec, sha256_hex
 from ..determinism import fingerprint
 from ..graph import split_id
@@ -112,6 +114,8 @@ __all__ = [
     "encode_tensor",
     "decode_tensor",
     "register_tensor_codec",
+    "tensor_blob",
+    "blob_tensor",
     "intact_modules",
     "checkpoint_fingerprint",
     "model_config_digest",
@@ -328,6 +332,62 @@ def register_tensor_codec() -> None:
 
 
 register_tensor_codec()
+
+
+def tensor_blob(store: _blobs.BlobStore, tensor: Any) -> BlobRef:
+    """Store ``tensor`` in a blob store and return its reference (opt-in, see
+    :mod:`jepadag.blobs`).
+
+    The blob holds :func:`tensor_bytes` (C-contiguous little-endian bytes of the detached
+    CPU value); dtype and shape are in the reference.  Tensors with the same dtype, shape
+    and values give equal references whatever their device, strides or memory, so an
+    observation shared by many candidates is stored once.  Raises
+    :class:`~jepadag.canonical.SerializationError` for tensors the tensor codec refuses.
+    """
+    if not is_tensor(tensor):
+        raise TypeError("tensor_blob expects a torch tensor")
+    data = tensor_bytes(tensor)
+    return put_tensor_bytes(store, data, _dtype_name(tensor.dtype), [int(n) for n in tensor.shape])
+
+
+def blob_tensor(store: _blobs.BlobStore, ref: BlobRef) -> Any:
+    """Return the tensor a ``"tensor"`` reference names (fresh, contiguous, on CPU),
+    bit-identical to the tensor that was stored.  Raises
+    :class:`~jepadag.blobs.MissingBlob` / :class:`~jepadag.blobs.CorruptBlob` when the
+    store cannot produce matching bytes, ``ValueError`` for a reference of another media
+    type and :class:`~jepadag.canonical.SerializationError` for a malformed payload."""
+    data, dtype, shape = get_tensor_bytes(store, ref)
+    return decode_tensor({"dtype": dtype, "shape": shape, "data": base64.b64encode(data).decode("ascii")})
+
+
+def _check_blobs(blobs: Any) -> _blobs.BlobStore | None:
+    if blobs is not None and not isinstance(blobs, _blobs.BlobStore):
+        raise TypeError("blobs must be a jepadag.blobs.BlobStore or None")
+    return blobs
+
+
+def _from_blob(value: Any, blobs: _blobs.BlobStore | None, ctx: Context, what: str) -> Any:
+    """Resolve a tensor reference with the executor's blob store; any other value is
+    returned as it is.  A reference without a store, a missing or corrupt blob, or a
+    reference that is not a tensor fails the node with a never-retried ``TerminalError``
+    (``"missing_blob"`` / ``"corrupt_blob"`` / ``"malformed_observation"``)."""
+    if not isinstance(value, BlobRef):
+        return value
+    if blobs is None:
+        raise TerminalError(
+            f"node {ctx.node_id}: {what} is a blob reference but the executor has no blob store "
+            "(build it with blobs=...)",
+            reason="missing_blob",
+        )
+    try:
+        return blob_tensor(blobs, value)
+    except BlobError as exc:
+        reason = "missing_blob" if isinstance(exc, MissingBlob) else "corrupt_blob"
+        raise TerminalError(f"node {ctx.node_id}: {what}: {exc}", reason=reason) from exc
+    except (ValueError, SerializationError) as exc:
+        raise TerminalError(
+            f"node {ctx.node_id}: {what} is not a tensor reference: {exc}", reason="malformed_observation"
+        ) from exc
 
 
 # =========================================================================== INTACT access
@@ -1215,12 +1275,16 @@ def _lineage_key(node_id: str) -> str:
         return node_id
 
 
-def _checked_tensors(value: Any, ctx: Context, param: str) -> dict:
+def _checked_tensors(value: Any, ctx: Context, param: str, blobs: _blobs.BlobStore | None = None) -> dict:
     if not isinstance(value, Mapping) or not value:
         raise TerminalError(
             f"node {ctx.node_id}: no observation {param!r} in params, inputs or executor default",
             reason="missing_observation",
         )
+    if any(isinstance(entry, BlobRef) for entry in value.values()):
+        value = {
+            key: _from_blob(entry, blobs, ctx, f"observation entry {key!r}") for key, entry in value.items()
+        }
     for key, tensor in value.items():
         if not is_tensor(tensor):
             raise TerminalError(
@@ -1230,7 +1294,8 @@ def _checked_tensors(value: Any, ctx: Context, param: str) -> dict:
     return dict(value)
 
 
-def _info_from(ctx: Context, param: str, default: Mapping[str, Any] | None) -> dict:
+def _info_from(ctx: Context, param: str, default: Mapping[str, Any] | None,
+               blobs: _blobs.BlobStore | None = None) -> dict:
     """Observation source, in order: ``ctx.params[param]``; the single completed input
     whose output carries ``param``; the executor's ``default``.  When the params carry no
     observation and more than one completed input does, the node fails with
@@ -1252,7 +1317,7 @@ def _info_from(ctx: Context, param: str, default: Mapping[str, Any] | None) -> d
             value = ctx.inputs[carriers[0]][param]
     if value is None:
         value = default
-    return _checked_tensors(value, ctx, param)
+    return _checked_tensors(value, ctx, param, blobs)
 
 
 _INFO_FIELDS = ("pixels", "goal", "action")
@@ -1306,9 +1371,11 @@ class InfoSources:
         """``{field: [input_key, field_path]}`` for the declared fields (canonical)."""
         return {name: list(getattr(self, name)) for name in _INFO_FIELDS if getattr(self, name) is not None}
 
-    def resolve(self, ctx: Context) -> tuple[dict, dict]:
+    def resolve(self, ctx: Context, blobs: _blobs.BlobStore | None = None) -> tuple[dict, dict]:
         """Return ``(info, info_sources)``: the composed observation and ``{field: input
-        node id}``.  Raises ``TerminalError`` as described in the class docstring."""
+        node id}``.  Raises ``TerminalError`` as described in the class docstring.  A field
+        that is a tensor blob reference is resolved through ``blobs`` (``TerminalError``
+        ``"missing_blob"`` without a store or without the blob)."""
         completed = ctx.completed_inputs()
         info: dict = {}
         origin: dict = {}
@@ -1334,6 +1401,7 @@ class InfoSources:
                         reason="missing_observation",
                     )
                 value = value[part]
+            value = _from_blob(value, blobs, ctx, f"{matches[0]}:{path} (observation field {name!r})")
             if not is_tensor(value):
                 raise TerminalError(
                     f"node {ctx.node_id}: {matches[0]}:{path} (observation field {name!r}) "
@@ -1375,6 +1443,21 @@ class _IntactModelExecutor:
     versions, thread counts, device or SDPA switches differ, and therefore does **not**
     guarantee that re-execution under those other numerics would be bit-identical; the
     recorded numerics profile is what an auditor compares.  Nothing here compares it.
+
+    ``blobs=<BlobStore>`` (opt-in, default off) moves tensors out of the activity request:
+    each observation tensor (and the verifier's plan) is stored once in the blob store by
+    the sha256 of its bytes and the request carries a small reference (sha256, size,
+    dtype, shape) instead of the base64 tensor.  Guarantees with it on: equal tensors
+    give equal references, so the same observation and plan give the same content key and
+    replay the same pin; the event hash and the content key cover the reference (hence
+    the digest of the bytes), not the bytes; the model sees bit-identical tensors.  An
+    observation entry or plan that already *is* a tensor reference (in params or in an
+    input's output) is resolved through the store, and ``echo_info`` echoes references.
+    Not guaranteed: a key written with ``blobs`` off never matches one written with it on
+    (the request differs), activity *results* and node outputs still carry their tensors
+    inline, and a reference whose blob is gone fails the node with
+    ``TerminalError(reason="missing_blob")``.  With ``blobs=None`` a reference in the
+    observation fails the same way and nothing else changes.
     """
 
     model: Any
@@ -1386,6 +1469,7 @@ class _IntactModelExecutor:
     sdpa_backend: str
     info_param: str
     default_info: dict | None
+    blobs: _blobs.BlobStore | None = None
 
     def _bind_model(self, model: Any, model_input: Any, models: Any, sources: Any,
                     fingerprint_mode: Any, info: Any) -> None:
@@ -1424,14 +1508,25 @@ class _IntactModelExecutor:
 
     def _observation(self, ctx: Context) -> tuple[dict, dict | None]:
         if self.sources is None:
-            return _info_from(ctx, self.info_param, self.default_info), None
+            return _info_from(ctx, self.info_param, self.default_info, self.blobs), None
         if ctx.params.get(self.info_param) is not None:
             raise TerminalError(
                 f"node {ctx.node_id}: params carry an observation {self.info_param!r} although "
                 "the executor reads it from declared input sources",
                 reason="ambiguous_observation",
             )
-        return self.sources.resolve(ctx)
+        return self.sources.resolve(ctx, self.blobs)
+
+    def _stored(self, value: Any) -> Any:
+        """What a request carries for ``value``: with a blob store, every tensor (also
+        inside a mapping) becomes its reference; without one the value itself."""
+        if self.blobs is None:
+            return value
+        if isinstance(value, Mapping):
+            return {key: self._stored(entry) for key, entry in value.items()}
+        if is_tensor(value):
+            return tensor_blob(self.blobs, value)
+        return value
 
     def _model_for(self, ctx: Context) -> tuple[Any, Any, str | None]:
         """Return ``(module to run, identity source for the fingerprint, model input id)``."""
@@ -1552,8 +1647,10 @@ class IntactProposerExecutor(_IntactModelExecutor):
         model_input: str | None = None,
         models: ModelStore | None = None,
         fingerprint_mode: str = "strict",
+        blobs: _blobs.BlobStore | None = None,
     ) -> None:
         self._bind_model(model, model_input, models, sources, fingerprint_mode, info)
+        self.blobs = _check_blobs(blobs)
         if pairing not in PAIRINGS:
             raise ValueError(f"pairing must be one of {PAIRINGS}, got {pairing!r}")
         if sdpa_backend not in SDPA_BACKENDS:
@@ -1600,7 +1697,7 @@ class IntactProposerExecutor(_IntactModelExecutor):
             "op": "direct_plan",
             "pairing": pairing,
             "horizon": horizon,
-            "info": info,
+            "info": self._stored(info),
             "noise": noise,
         }
         fp, numerics = self._fingerprints(ctx, identity, info)
@@ -1644,7 +1741,7 @@ class IntactProposerExecutor(_IntactModelExecutor):
             "diagnostics": result["diagnostics"],
         }
         if self.echo_info:
-            output[self.info_param] = info
+            output[self.info_param] = self._stored(info)
         if info_sources is not None:
             output["info_sources"] = info_sources
         if model_node is not None:
@@ -1697,8 +1794,10 @@ class IntactVerifierExecutor(_IntactModelExecutor):
         model_input: str | None = None,
         models: ModelStore | None = None,
         fingerprint_mode: str = "strict",
+        blobs: _blobs.BlobStore | None = None,
     ) -> None:
         self._bind_model(model, model_input, models, sources, fingerprint_mode, info)
+        self.blobs = _check_blobs(blobs)
         if sdpa_backend not in SDPA_BACKENDS:
             raise ValueError(f"sdpa_backend must be one of {SDPA_BACKENDS}")
         self.plan_field = plan_field
@@ -1736,6 +1835,7 @@ class IntactVerifierExecutor(_IntactModelExecutor):
     def __call__(self, ctx: Context) -> dict:
         """Execute one verifier node (see the class docstring for the contract)."""
         plan, proposer, source = self._plan_source(ctx)
+        plan = _from_blob(plan, self.blobs, ctx, f"plan {self.plan_field!r}")
         if not is_tensor(plan) or plan.ndim != 3 or plan.size(0) != 1:
             raise TerminalError(f"node {ctx.node_id}: plan must be a [1,H,A] tensor", reason="bad_plan")
         info, info_sources = self._observation(ctx)
@@ -1745,7 +1845,8 @@ class IntactVerifierExecutor(_IntactModelExecutor):
         anchor = ctx.params.get("anchor", source.get("anchor", False) if source else False)
         if type(anchor) is not bool:
             raise TerminalError("anchor flag must be a bool", reason="bad_params")
-        request = {"op": "get_cost", "info": info, "plan": plan, "batched": self.batched}
+        request = {"op": "get_cost", "info": self._stored(info), "plan": self._stored(plan),
+                   "batched": self.batched}
         fp, numerics = self._fingerprints(ctx, identity, info)
 
         def compute() -> dict:

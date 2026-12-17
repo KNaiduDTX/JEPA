@@ -80,7 +80,9 @@ Closed runs
 Backward compatibility of the hashes (J5)
   Addresses, interventions, the resume count and an activity's effect/numerics enter the
   structural/activity hashes and :meth:`NodeRecord.creation_tree` only when set, so a log
-  that uses none of them hashes exactly as it did before they existed.  A pin's
+  that uses none of them hashes exactly as it did before they existed.  The same holds
+  for a join's ``generations`` mode: it is logged (``JOIN_DECLARED``, and the ``join``
+  record of the materialized node) and hashed only when it is not ``"latest"``.  A pin's
   ``source_cost`` enters the activity hash except in runs that declare format
   ``jepadag.log/1`` (whose declared hashes were computed without it).
 """
@@ -236,6 +238,15 @@ def _check_address(address: Any) -> Any:
     return to_canonical(address)
 
 
+JOIN_GENERATIONS = ("latest", "latest_completed", "all")
+
+
+def _check_join_generations(value: Any) -> str:
+    if value not in JOIN_GENERATIONS:
+        raise GraphError(f"join generations must be one of {JOIN_GENERATIONS}, got {value!r}")
+    return value
+
+
 def _address_text(address: Any, what: str) -> str:
     try:
         return dumps_tree(address)
@@ -301,6 +312,13 @@ class JoinSpec:
     materialization waits for quiescence, every lineage contributes its *final*
     generation.  ``address`` (optional, as for :class:`NodeSpec`) is reserved when the join
     is declared and becomes the address of the materialized node.
+
+    ``generations`` says which generations of each join key become inputs:
+    ``"latest"`` (the default, and the only behaviour before the field existed) -- the
+    latest generation, whatever its state; ``"latest_completed"`` -- the latest generation
+    that completed (if a key has nodes but none completed, its latest generation, so the
+    failure stays visible); ``"all"`` -- every generation of the key, oldest first.  The
+    field is logged, and enters the structural hash, only when it is not ``"latest"``.
     """
 
     key: str
@@ -309,6 +327,7 @@ class JoinSpec:
     params: Mapping[str, Any] = field(default_factory=dict)
     allow_failed_inputs: bool = False
     address: Any = None
+    generations: str = "latest"
 
     def __post_init__(self) -> None:
         _check_key(self.key, "join key")
@@ -326,10 +345,12 @@ class JoinSpec:
         if type(self.allow_failed_inputs) is not bool:
             raise GraphError("allow_failed_inputs must be a bool")
         object.__setattr__(self, "address", _check_address(self.address))
+        _check_join_generations(self.generations)
 
     def to_dict(self) -> dict:
         """Return the canonical spec record logged in ``RUN_STARTED``/``NODE_COMPLETED``
-        (``"address"`` is present only when the spec declares one)."""
+        (``"address"`` is present only when the spec declares one, ``"generations"`` only
+        when it is not ``"latest"``)."""
         record = {
             "type": "join",
             "key": self.key,
@@ -340,6 +361,8 @@ class JoinSpec:
         }
         if self.address is not None:
             record["address"] = as_tree(self.address)
+        if self.generations != "latest":
+            record["generations"] = self.generations
         return record
 
 
@@ -366,6 +389,7 @@ def spec_from_dict(data: Mapping[str, Any]) -> NodeSpec | JoinSpec:
             params=data.get("params", {}),
             allow_failed_inputs=bool(data.get("allow_failed_inputs", False)),
             address=data.get("address"),
+            generations=data.get("generations", "latest"),
         )
     raise GraphError(f"unknown spec record type {kind!r}")
 
@@ -452,10 +476,12 @@ class JoinRecord:
     creator: str | None
     node_id: str | None = None
     address: Any = None
+    generations: str = "latest"
 
     def tree(self) -> list:
         """Return a canonical list representation (used by the structural hash); the
-        address is appended only when the join declares one."""
+        address is appended only when the join declares one, and the generations mode
+        only when it is not ``"latest"``."""
         row = [
             self.key,
             self.kind,
@@ -465,8 +491,13 @@ class JoinRecord:
             self.creator,
             self.node_id,
         ]
+        extra: dict[str, Any] = {}
         if self.address is not None:
-            row.append({"address": self.address})
+            extra["address"] = self.address
+        if self.generations != "latest":
+            extra["generations"] = self.generations
+        if extra:
+            row.append(extra)
         return row
 
 
@@ -491,6 +522,9 @@ class Graph:
         self.activities: dict[str, dict[str, ActivityRecord]] = {}
         self._by_key: dict[str, list[str]] = {}
         self._consumers: dict[str, list[str]] = {}
+        # node id -> join nodes that *observed* it without reading it (a
+        # generations="latest_completed" join looked at this generation and chose another)
+        self._observers: dict[str, list[str]] = {}
         self._events_applied = 0
         self.resumes = 0
         # canonical address text -> node id (None while reserved by a pending join)
@@ -667,6 +701,13 @@ class Graph:
         self._consumers[node_id] = []
         for parent in inputs:
             self._consumers[parent].append(node_id)
+        if jrec is not None and jrec.generations == "latest_completed":
+            # Which generation the join read depended on the state of every generation of
+            # its keys: a change to one it did not read can change the choice.
+            for join_key in jrec.join_keys:
+                for seen in self._by_key.get(join_key, ()):
+                    if seen not in inputs:
+                        self._observers.setdefault(seen, []).append(node_id)
         if creator is not None:
             self.nodes[creator].added.append(node_id)
 
@@ -698,6 +739,7 @@ class Graph:
             allow_failed_inputs=bool(p.get("allow_failed_inputs", False)),
             creator=creator,
             address=address,
+            generations=_check_join_generations(p.get("generations", "latest")),
         )
 
     def _on_node_started(self, e: Event) -> None:
@@ -977,16 +1019,25 @@ class Graph:
         return seen
 
     def descendants(self, node_id: str) -> set[str]:
-        """Return every node reachable forwards over dataflow and creation edges."""
+        """Return every node reachable forwards over dataflow and creation edges.
+
+        A join declared with ``generations="latest_completed"`` also counts as a
+        descendant of every generation of its keys that existed when it was materialized,
+        including those it did not read: which one it read depended on their states.
+        (Such an observed generation is not an input, a parent or a consumer edge.)
+        """
         self._node(node_id)
         seen: set[str] = set()
-        stack = list(self._consumers[node_id]) + list(self.nodes[node_id].added)
+        stack = (
+            list(self._consumers[node_id]) + list(self.nodes[node_id].added) + list(self._observers.get(node_id, ()))
+        )
         while stack:
             cur = stack.pop()
             if cur not in seen:
                 seen.add(cur)
                 stack.extend(self._consumers[cur])
                 stack.extend(self.nodes[cur].added)
+                stack.extend(self._observers.get(cur, ()))
         return seen
 
     def cone(self, node_ids: Iterable[str]) -> set[str]:
@@ -1300,6 +1351,8 @@ class Graph:
             }
             if j.address is not None:
                 payload["address"] = as_tree(j.address)
+            if j.generations != "latest":
+                payload["generations"] = j.generations
             actions.append((EventType.JOIN_DECLARED, creator, payload))
         return actions
 
@@ -1319,11 +1372,25 @@ class Graph:
         """Return the ``NODE_CREATED`` action materializing ``join`` now.
 
         Inputs are the latest node of each join key, in join-key order; keys without any
-        node are listed under ``join.missing``.
+        node are listed under ``join.missing``.  A join declared with
+        ``generations="latest_completed"`` takes, per key, the latest *completed*
+        generation (the latest generation when none completed); ``generations="all"``
+        takes every generation of each key, oldest first.  The payload's ``join`` record
+        names the mode only when it is not ``"latest"``.
         """
-        inputs = [self.latest(k) for k in join.join_keys]
-        present = [i for i in inputs if i is not None]
-        missing = [k for k, i in zip(join.join_keys, inputs, strict=True) if i is None]
+        present: list[str] = []
+        missing: list[str] = []
+        for k in join.join_keys:
+            ids = self.generations(k)
+            if not ids:
+                missing.append(k)
+            elif join.generations == "all":
+                present.extend(ids)
+            elif join.generations == "latest_completed":
+                done = [i for i in ids if self.nodes[i].state == NodeState.COMPLETED]
+                present.append(done[-1] if done else ids[-1])
+            else:
+                present.append(ids[-1])
         parents = present + ([join.creator] if join.creator is not None else [])
         gen = self._expected_generation(parents)
         node_id = make_id(join.key, gen)
@@ -1339,6 +1406,8 @@ class Graph:
             "creator": join.creator,
             "join": {"keys": list(join.join_keys), "missing": missing},
         }
+        if join.generations != "latest":
+            payload["join"]["generations"] = join.generations
         if join.address is not None:
             payload["address"] = copy.deepcopy(join.address)
         return (EventType.NODE_CREATED, node_id, payload)

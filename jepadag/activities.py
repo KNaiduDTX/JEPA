@@ -44,6 +44,13 @@ and receive the step's result.  The contract:
   covered by the activity hash, and it is **not** part of the content address, so a pin
   is found by identity (kind, request, fingerprint) whatever numerics produced it.
   Nothing in this module compares numerics profiles.
+* **Versioned state.**  :meth:`Context.read_state` and :meth:`Context.write_state` read
+  and write a versioned store (:mod:`jepadag.state`).  Each is an ordinary activity whose
+  request names the store and the exact version -- the one in ``state_binding`` (what the
+  run bound at its start) or the one passed as ``at=``.  A pinned access replays without
+  any store.  A miss is answered by the ``state=`` session (the runner passes the one of
+  its state registry); without a session it raises :class:`StateUnavailable`.  This
+  module knows nothing else about stores.
 * **Write-through.**  A context built with ``sink=`` hands each ``ACTIVITY_RECORDED`` /
   ``ACTIVITY_REPLAYED`` event to ``sink(type, payload)`` before :meth:`Context.record`
   returns the result to the executor, instead of buffering it in ``ctx.events``.  An
@@ -90,10 +97,17 @@ __all__ = [
     "EffectRefused",
     "Context",
 ]
+# ``StateUnavailable`` is public but exported by ``jepadag.state`` (``jepadag.__init__``
+# re-exports exactly this module's ``__all__``, and the state layer is imported explicitly).
 
 #: Marker key of a failed-input record.  Executor outputs may not contain it at top level.
 FAILED_INPUT_KEY = "__jepadag_failed_input__"
 
+
+#: Activity kinds of versioned-state accesses (:meth:`Context.read_state` /
+#: :meth:`Context.write_state`).
+STATE_READ_KIND = "state.read"
+STATE_WRITE_KIND = "state.write"
 
 #: Every effect an activity may declare (``None`` means undeclared).
 EFFECTS = ("pure", "deterministic", "stochastic", "stateful", "actuating", "irreproducible")
@@ -202,6 +216,12 @@ class EffectRefused(ActivityError):
         self.node_id = node_id
         self.kind = kind
         self.effect = effect
+
+
+class StateUnavailable(ActivityError):
+    """A versioned-state read or write was requested where no versioned store answers it:
+    the context has no state session, or the store id is not registered or not bound.
+    Nothing was read, written or recorded."""
 
 
 @dataclass(frozen=True)
@@ -326,7 +346,11 @@ class Context:
     when :meth:`record` is called without ``effect``; ``guard`` -- ``guard(activity_kind,
     effect, node_id)``, called on each miss before the activity function; ``sink`` --
     ``sink(event_type, payload)``, receives each activity event before :meth:`record`
-    returns (write-through) instead of ``events``; ``address`` -- the node's address.
+    returns (write-through) instead of ``events``; ``address`` -- the node's address;
+    ``state_binding`` -- ``{store_id: version digest}``, the versions this run reads by
+    default; ``state`` -- the session that answers a state access that is not pinned (any
+    object with ``read(store_id, version, query) -> value`` and ``write(store_id, parent,
+    ops) -> {"version", "content"}``; kept as ``ctx.state``).
     After a guard raised :class:`EffectRefused`, ``refused`` holds that exception; after
     the sink raised, ``sink_error`` holds what it raised.  Both are ``None`` otherwise.
 
@@ -352,6 +376,8 @@ class Context:
         guard: Callable[[str, str | None, str], None] | None = None,
         sink: Callable[[str, dict], None] | None = None,
         address: Any = None,
+        state: Any = None,
+        state_binding: Mapping[str, str] | None = None,
     ) -> None:
         if guard is not None and not callable(guard):
             raise TypeError("guard must be callable")
@@ -367,6 +393,8 @@ class Context:
         self.default_effects = effects
         self.guard = guard
         self.sink = sink
+        self.state = state
+        self.state_binding = dict(state_binding or {})
         self.address = None if address is None else to_canonical(address)
         self.refused: EffectRefused | None = None
         self.sink_error: BaseException | None = None
@@ -520,6 +548,102 @@ class Context:
         except BaseException as exc:
             self.sink_error = exc
             raise
+
+    # ------------------------------------------------------------------ versioned state
+    def read_state(self, store_id: str, query: Any, *, at: Any = None) -> Any:
+        """Read a versioned store and return the recorded value.
+
+        The read is an activity of kind ``"state.read"`` with request ``{"store",
+        "version", "query", "at"}`` and declared effect ``"deterministic"``, so it replays
+        from the log (from a pin, without any store) and a counterfactual reads the
+        version the source run read.  ``at=None`` reads the version the run bound for the
+        store when it started (``"at": "run"``); ``at=<reference>`` -- ``{"store",
+        "version"}`` as returned by :meth:`write_state`, or a version digest -- reads that
+        version (``"at": "ref"``).  The live head is never consulted.  ``query`` is an
+        entry key (short for ``{"op": "get", "key": key}``) or a query mapping (see
+        :class:`jepadag.state.VersionedStore`); it must be canonical.
+
+        Raises :class:`StateUnavailable` when the run bound no version of the store and
+        ``at`` is not given, or when the read is not pinned and the context has no state
+        session (a store that is not versioned cannot be read this way); ``ValueError``
+        for a malformed ``at``; and whatever the session raises for an unknown store or
+        version or a malformed query.  Nothing is recorded in any of these cases.
+        """
+        version, via = self._state_version(store_id, at)
+        if isinstance(query, str):
+            query = {"op": "get", "key": query}
+        tree = to_canonical(query)
+        request = {"store": store_id, "version": version, "query": tree, "at": via}
+        result = self.record(
+            STATE_READ_KIND,
+            request,
+            lambda: {"value": self._state_session(store_id).read(store_id, version, tree)},
+            effect="deterministic",
+        )
+        return result["value"]
+
+    def write_state(self, store_id: str, ops: Any, *, at: Any = None) -> dict:
+        """Write a versioned store and return a reference ``{"store", "version"}`` to the
+        version produced.
+
+        The write is an activity of kind ``"state.write"`` with request ``{"store",
+        "parent", "ops", "at"}``; its result names the new version and its content
+        digest.  A replay does not touch the store, and a re-execution commits the same
+        operations on the same parent to the same digest (nothing is applied twice).
+        ``ops`` is one operation or a list of ``{"op": "put", "key", "value"}`` /
+        ``{"op": "delete", "key"}``.  ``at=None`` writes on top of the version the run
+        bound; ``at=<reference>`` on top of that version.  Later reads of this run do
+        **not** see the write unless they pass the returned reference as ``at=``: put it
+        in the node output so the dependency is an edge of the graph.
+
+        Raises as :meth:`read_state`.
+        """
+        parent, via = self._state_version(store_id, at)
+        if isinstance(ops, Mapping):
+            ops = [ops]
+        tree = to_canonical(ops)
+        request = {"store": store_id, "parent": parent, "ops": tree, "at": via}
+        result = self.record(
+            STATE_WRITE_KIND,
+            request,
+            lambda: self._state_session(store_id).write(store_id, parent, tree),
+            effect="deterministic",
+        )
+        return {"store": store_id, "version": result["version"]}
+
+    def _state_version(self, store_id: Any, at: Any) -> tuple[str, str]:
+        """Return ``(version, "run" | "ref")`` for an access of ``store_id``."""
+        if not isinstance(store_id, str) or not store_id:
+            raise ValueError("store_id must be a non-empty str")
+        if at is None:
+            version = self.state_binding.get(store_id)
+            if version is None:
+                raise StateUnavailable(
+                    f"node {self.node_id!r}: this run bound no version of state store {store_id!r} "
+                    "(the store is not registered as a versioned store, or was registered after "
+                    "the run started); a store that is not versioned cannot be read through the context"
+                )
+            return version, "run"
+        if isinstance(at, Mapping):
+            if set(at) != {"store", "version"} or at["store"] != store_id:
+                raise ValueError(f"at= must be a reference to store {store_id!r}, got {dict(at)!r}")
+            at = at["version"]
+        elif hasattr(at, "store_id") and hasattr(at, "version"):  # a jepadag.state.StateRef
+            if at.store_id != store_id:
+                raise ValueError(f"at= must be a reference to store {store_id!r}")
+            at = at.version
+        if not isinstance(at, str) or not at:
+            raise ValueError("at= must be a version digest or a {'store', 'version'} reference")
+        return at, "ref"
+
+    def _state_session(self, store_id: Any) -> Any:
+        if self.state is None:
+            raise StateUnavailable(
+                f"node {self.node_id!r}: state store {store_id!r} cannot be accessed here: the "
+                "access is not pinned and no versioned state store is available (build the "
+                "runner with state=...)"
+            )
+        return self.state
 
     # ------------------------------------------------------------------ randomness
     def rng(self, material: Any = None, *, address: Any = None) -> random.Random:
