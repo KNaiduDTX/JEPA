@@ -80,6 +80,9 @@ __all__ = [
     "tie_break_probability",
     "tie_pattern_table",
     "wilson_interval",
+    "BandEnd",
+    "sensitivity_band",
+    "format_band",
     "main",
 ]
 
@@ -349,6 +352,41 @@ def calibrate_kappa(target: ModelTarget, dilution_rate: float) -> tuple[Fit, boo
     return final, False
 
 
+@dataclass(frozen=True)
+class BandEnd:
+    """One end of the calibrated sensitivity band: the dilution ``rate`` (a Wilson end),
+    the ``kappa`` it calibrates to, the resulting exact ``tie_share``, and ``at_boundary``
+    (the rate lies outside the model's feasible range, so ``kappa`` was clamped to the
+    nearest feasible value and the share is that boundary fit's, not the rate's)."""
+
+    rate: float
+    kappa: float
+    tie_share: float
+    at_boundary: bool
+
+
+def sensitivity_band(target: ModelTarget) -> tuple[BandEnd, BandEnd]:
+    """Calibrate ``kappa`` at both ends of the 95% Wilson interval of the target's MATH
+    dilution rate.  Returns the two :class:`BandEnd` in increasing rate order, each with
+    its own kappa and tie share (they are never sorted independently)."""
+    lo_rate, hi_rate = wilson_interval(*target.math_dilutions)
+    ends = []
+    for rate in (lo_rate, hi_rate):
+        fit, boundary = calibrate_kappa(target, rate)
+        ends.append(BandEnd(rate, fit.kappa, fit.exact.tie_share, boundary))
+    return ends[0], ends[1]
+
+
+def format_band(band: Sequence[BandEnd]) -> str:
+    """Render a band as ``rate -> kappa, share`` pairs in rate order; a ``*`` marks an end
+    whose rate was outside the feasible range (kappa clamped)."""
+    return "; ".join(
+        f"rate {end.rate:.3f} -> kappa {end.kappa:.3g}, share {end.tie_share:.3f}"
+        f"{'*' if end.at_boundary else ''}"
+        for end in band
+    )
+
+
 def wilson_interval(events: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
     """Wilson score interval for a binomial proportion (95% by default)."""
     if n <= 0 or not 0 <= events <= n:
@@ -614,11 +652,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                                         for w, d in zip(weights, dils, strict=True))) / math.fsum(weights)
     exact_share = (math.fsum(w * f.exact.p_tie_dilution for w, (_, f, _) in zip(weights, fits, strict=True))
                    / math.fsum(w * f.exact.p_dilution for w, (_, f, _) in zip(weights, fits, strict=True)))
+    boundary_names = [t.name for t, _, b in fits if b]
+    boundary_note = (
+        "      (* boundary fit: the observed MATH rate is outside the model's feasible range,\n"
+        "       so kappa is clamped and the share is the boundary fit's: "
+        + ", ".join(boundary_names) + ")\n"
+    ) if boundary_names else ""
     out("[4] MODEL ESTIMATE pooled over the four models (weights = MATH problems per sweep)\n")
     out(f"      P(dilution)        {_pct(pooled_dil)} +- {_pct(pooled_dil_se).strip()}   observed MATH "
         f"{sum(t.math_dilutions[0] for t in TARGETS)}/{sum(t.math_dilutions[1] for t in TARGETS)}\n")
     out(f"      tie-decided share  {_pct(pooled_share)} +- {_pct(pooled_se).strip()}   [{_pct(exact_share).strip()}]\n")
-    out(f"      strict share       {_pct(1 - pooled_share)} +- {_pct(pooled_se).strip()}   [{_pct(1 - exact_share).strip()}]\n\n")
+    out(f"      strict share       {_pct(1 - pooled_share)} +- {_pct(pooled_se).strip()}   [{_pct(1 - exact_share).strip()}]\n")
+    if boundary_names:
+        out("      includes boundary fits (see [2]): " + ", ".join(boundary_names) + "\n")
+    out("\n")
 
     out("[5] MODEL ESTIMATE of tie-decided events among the observed dilutions\n")
     math_total = sum(t.math_dilutions[0] for t in TARGETS)
@@ -630,28 +677,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{math_total - expected_math:.1f}\n")
     out(f"      all sweeps ({total} events; MATH calibration extrapolated to AIME/APEX): expected "
         f"tie-decided {expected_all:.1f}, strict {total - expected_all:.1f}\n")
+    boundary_of = {t.name: b for t, _, b in fits}
     for t, f, c in all_events:
-        out(f"        {t.name:<19} {c:>2} events x tie share {f.exact.tie_share:.3f} = {c * f.exact.tie_share:5.2f}\n")
+        mark = "*" if boundary_of[t.name] else ""
+        out(f"        {t.name:<19} {c:>2} events x tie share {f.exact.tie_share:.3f}{mark:<1} = "
+            f"{c * f.exact.tie_share:5.2f}\n")
+    out(boundary_note)
     out("\n")
 
     out("[6] Sensitivity (exact model): tie-decided share of dilutions vs the difficulty spread\n"
         "    kappa ('-' = infeasible: no alpha reproduces both targets).  The calibrated band\n"
-        "    re-calibrates kappa at the ends of the 95% Wilson interval of the MATH dilution rate.\n")
+        "    re-calibrates kappa at each end of the 95% Wilson interval of the MATH dilution\n"
+        "    rate, listed in rate order as 'rate -> kappa, share'; '*' = that rate is outside\n"
+        "    the feasible range, so kappa is clamped to the nearest feasible value.\n")
     grid = [math.inf, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25]
     header = "".join(f"{('inf' if math.isinf(k) else f'{k:g}'):>8}" for k in grid)
-    out(f"    {'model':<19}{header}   calibrated band (kappa range)\n")
+    out(f"    {'model':<19}{header}\n")
     for target, _fit, _ in fits:
         cells = []
         for kappa in grid:
             fit = fit_alpha(target, kappa)
             cells.append(f"{fit.exact.tie_share:>8.3f}" if fit is not None else f"{'-':>8}")
-        lo_rate, hi_rate = wilson_interval(*target.math_dilutions)
-        lo_fit, _ = calibrate_kappa(target, lo_rate)
-        hi_fit, _ = calibrate_kappa(target, hi_rate)
-        shares = sorted([lo_fit.exact.tie_share, hi_fit.exact.tie_share])
-        kappas = sorted([lo_fit.kappa, hi_fit.kappa])
-        out(f"    {target.name:<19}{''.join(cells)}   {shares[0]:.3f}-{shares[1]:.3f} "
-            f"(kappa {kappas[0]:.3g}-{kappas[1]:.3g}; rate {lo_rate:.3f}-{hi_rate:.3f})\n")
+        out(f"    {target.name:<19}{''.join(cells)}\n")
+        out(f"    {'':<19}band: {format_band(sensitivity_band(target))}\n")
     out("\nMODEL ESTIMATE caveats: branch independence given p, exchangeable positions, exact\n"
         "answer labels (no normalization artifacts), a single CRP per model, and kappa\n"
         "calibrated to small dilution counts. Classify the recorded runs with\n"

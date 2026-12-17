@@ -169,7 +169,11 @@ def test_remove_propagates_as_blocked_through_a_per_lineage_verifier():
     src = runner.run(specs)
     cf = runner.counterfactual(src.run_id, remove=("prop_00.g0",))
     assert cf.cone == {"prop_00.g0", "wm_00.g1", "phi.g2"}
-    assert cf.terminal_output["excluded"] == {"wm_00.g1": "blocked"}
+    # the verifier is blocked, but the phi sees the root cause: the spec's reason "removed"
+    assert cf.terminal_output["excluded"] == {"wm_00.g1": "removed"}
+    record = cf.graph.inputs_of("phi.g2")["wm_00.g1"]
+    assert record["state"] == "blocked" and record["reason"] == "removed"
+    assert "prop_00.g0" in record["detail"]
     assert cf.terminal_output["answer"] == 5 and cf.terminal_output["n_valid"] == 2
 
 

@@ -10,7 +10,11 @@ recorded answers alone (zero model calls), which kind of dilution a run is:
   correct; the dilution is an artifact of the merge's answer partition (checked first);
 * ``"tie_break"``             -- gold's vote count equals the largest wrong vote count:
   the declared order tie-break, not the votes, decided against gold;
-* ``"strict_plurality"``      -- a wrong answer strictly out-voted gold.
+* ``"strict_plurality"``      -- a wrong answer strictly out-voted gold;
+* ``"policy_override"``       -- gold strictly out-voted every wrong answer, yet the merge
+  chose a wrong one: the selector's own rule (energies, an anchor, a score margin), not
+  the votes, decided.  Plain majority vote never produces it; ``ArgminEnergy``,
+  ``EnergyAnchored``, ``GreedyAnchored`` and the like can.
 
 It also reports ``p_correct_under_relabel``: the exact fraction of the distinct
 orderings of the valid answers (multiset permutations; equivalently of all ``K!``
@@ -52,7 +56,7 @@ __all__ = [
 ]
 
 #: Every value :attr:`DilutionClass.kind` can take.
-DILUTION_KINDS = ("none", "strict_plurality", "tie_break", "normalization_artifact")
+DILUTION_KINDS = ("none", "strict_plurality", "tie_break", "normalization_artifact", "policy_override")
 
 #: Default cap on the number of distinct orderings enumerated per run.
 MAX_ORDERINGS = 1_000_000
@@ -234,11 +238,13 @@ def classify_dilution(answers_in_order: Sequence[Any], gold: Any, *, norm: str |
        -> ``"normalization_artifact"``;
     3. gold's count == largest wrong count (over the selector's answer groups)
        -> ``"tie_break"``;
-    4. otherwise -> ``"strict_plurality"``.
+    4. largest wrong count > gold's count -> ``"strict_plurality"``;
+    5. otherwise (gold's count > every wrong count) -> ``"policy_override"``.
 
-    Steps 3-4 compare vote counts of the selector's answer groups, so for a non-voting
-    selector (e.g. argmin) they describe the vote pattern of the diluted run, not the
-    mechanism that chose the wrong answer.
+    Steps 3-5 compare vote counts of the selector's answer groups.  Under majority vote
+    only steps 3-4 can occur; for a non-voting selector (e.g. argmin, an anchored rule)
+    ``"tie_break"``/``"strict_plurality"`` describe the vote pattern of the diluted run,
+    and ``"policy_override"`` marks the dilutions the votes alone would have avoided.
 
     ``p_correct_under_relabel`` enumerates every distinct ordering of the valid entries
     (raises ``ValueError`` if there are more than ``max_orderings``).
@@ -304,8 +310,10 @@ def classify_dilution(answers_in_order: Sequence[Any], gold: Any, *, norm: str |
         kind = "normalization_artifact"
     elif gold_count == max_wrong:
         kind = "tie_break"
-    else:
+    elif max_wrong > gold_count:
         kind = "strict_plurality"
+    else:
+        kind = "policy_override"
 
     p_correct, n_orderings = _relabel_probability(merge, valid, branch_correct, max_orderings)
     return DilutionClass(
@@ -413,7 +421,7 @@ def audit_runs(runs: Iterable[Any], *, norm: str | None = None, judge_equiv: Jud
         summary["decided_by_tie"] += int(result.decided_by_tie)
         if result.is_dilution:
             rescued += result.p_correct_under_relabel
-    dilutions = counts["strict_plurality"] + counts["tie_break"] + counts["normalization_artifact"]
+    dilutions = sum(n for kind, n in counts.items() if kind != "none")
     summary.update(counts)
     summary["dilutions"] = dilutions
     summary["tie_share"] = Fraction(counts["tie_break"], dilutions) if dilutions else None

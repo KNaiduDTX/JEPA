@@ -138,3 +138,20 @@ def test_pairing_gap_cli_prints_the_table(capsys):
     assert "legacy   step 1: (z_t,h-1) (zhat1,a1)" in text
     assert "aligned  step 1: (z_t,a0) (zhat1,a1)" in text
     assert "UNTRAINED" in text
+
+
+def test_sensitivity_band_pairs_each_wilson_end_with_its_own_fit():
+    """Regression: the band used to sort shares and kappas independently (reversing the
+    pairing) and did not flag ends clamped at the feasibility boundary."""
+    deepseek = tsm.TARGETS[0]
+    lo, hi = tsm.sensitivity_band(deepseek)
+    assert (lo.rate, hi.rate) == tsm.wilson_interval(*deepseek.math_dilutions) and lo.rate < hi.rate
+    for end in (lo, hi):
+        fit, boundary = tsm.calibrate_kappa(deepseek, end.rate)
+        assert (end.kappa, end.tie_share, end.at_boundary) == (fit.kappa, fit.exact.tie_share, boundary)
+    # the low-rate end has the smaller kappa and the LARGER share; the high end is clamped
+    assert lo.kappa < hi.kappa and lo.tie_share > hi.tie_share
+    assert not lo.at_boundary and hi.at_boundary
+    text = tsm.format_band((lo, hi))
+    assert text.count("*") == 1 and text.endswith("*")
+    assert text.index(f"rate {lo.rate:.3f}") < text.index(f"rate {hi.rate:.3f}")

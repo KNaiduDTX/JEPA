@@ -14,14 +14,19 @@ requests and results, fingerprints -- passes through this module.  The contract:
 * **Floats round-trip exactly.**  Python's ``float.__repr__`` is the shortest string that
   parses back to the identical binary64 value (``-0.0`` and subnormals included).
   ``nan``/``inf`` raise :class:`SerializationError`.
+* **Bounded integers.**  An ``int`` must have at most :data:`MAX_INT_DIGITS` (4300)
+  decimal digits -- CPython's default ``sys.int_max_str_digits`` -- so whether a value is
+  representable does not depend on the interpreter build; a longer one raises
+  :class:`SerializationError` when it is encoded (never later, at dump time).
 * **Everything else goes through a codec or fails.**  A codec registered with
   :func:`register_codec` turns an object into ``{"__codec__": name, **fields}``;
   :func:`decode` reverses it.  An object with no matching codec raises
   :class:`SerializationError` -- nothing is ever ``str()``-ed (the DYNDAG
   ``store.py`` ``_json_default`` gap).
 * **Reserved key.**  ``"__codec__"`` is reserved for codec envelopes.  A dict carrying it
-  is accepted only as an already-encoded envelope of a *registered* codec (this keeps
-  :func:`to_canonical` idempotent); otherwise :class:`SerializationError`.
+  is accepted only as an already-encoded envelope of a *registered* codec that decodes and
+  is the canonical encoding of the value it decodes to (this keeps :func:`to_canonical`
+  idempotent and injective); otherwise :class:`SerializationError`.
 
 Two layers are exposed:
 
@@ -51,6 +56,7 @@ from typing import Any, Callable, Union
 
 __all__ = [
     "CODEC_KEY",
+    "MAX_INT_DIGITS",
     "SerializationError",
     "register_codec",
     "unregister_codec",
@@ -73,13 +79,27 @@ CODEC_KEY = "__codec__"
 
 _SCALAR_TYPES = (str, int, float, bool)
 
+#: Largest number of decimal digits a canonical ``int`` may have (CPython's default
+#: ``sys.int_max_str_digits``).  Fixed, so representability never depends on the build.
+MAX_INT_DIGITS = 4300
+_INT_BOUND = 10 ** MAX_INT_DIGITS
+
+
+def _check_int(value: int) -> None:
+    if not -_INT_BOUND < value < _INT_BOUND:
+        raise SerializationError(
+            f"int with more than {MAX_INT_DIGITS} decimal digits is not canonical"
+        )
+
 
 class SerializationError(TypeError, ValueError):
     """A value cannot be represented canonically.
 
-    Raised for: objects with no registered codec, non-finite floats, non-``str`` dict
-    keys, misuse of the reserved ``"__codec__"`` key, reference cycles, unknown codec
-    names on decode, and malformed JSON text.  Subclasses both ``TypeError`` and
+    Raised for: objects with no registered codec, non-finite floats, ints longer than
+    :data:`MAX_INT_DIGITS` digits, non-``str`` dict keys, misuse of the reserved
+    ``"__codec__"`` key (including envelopes that do not decode, or are not the canonical
+    encoding of their value), reference cycles, unknown codec names on decode, and
+    malformed JSON text.  Subclasses both ``TypeError`` and
     ``ValueError`` so callers written against :func:`json.dumps` semantics still catch it.
     """
 
@@ -186,7 +206,8 @@ def to_canonical(obj: Any) -> Any:
     The result contains only ``None``/``bool``/``int``/finite ``float``/``str``/``list``/
     ``dict[str, ...]`` and is safe to pass to :func:`dumps_tree`.  The function is
     idempotent: ``to_canonical(to_canonical(x)) == to_canonical(x)`` (envelopes of
-    registered codecs are passed through with their fields re-validated).
+    registered codecs are passed through after checking that they decode and that the
+    decoded value re-encodes to the identical envelope).
 
     Raises :class:`SerializationError` as documented in the module docstring.
     """
@@ -198,6 +219,8 @@ def _encode(obj: Any, active: set[int]) -> Any:
     if obj is None or t in _SCALAR_TYPES:
         if t is float and not math.isfinite(obj):
             raise SerializationError(f"non-finite float {obj!r} is not canonical JSON")
+        if t is int:
+            _check_int(obj)
         return obj
     if t is dict:
         oid = id(obj)
@@ -205,7 +228,8 @@ def _encode(obj: Any, active: set[int]) -> Any:
             raise SerializationError("reference cycle in value")
         active.add(oid)
         try:
-            if CODEC_KEY in obj:
+            envelope = CODEC_KEY in obj
+            if envelope:
                 name = obj[CODEC_KEY]
                 if not isinstance(name, str) or name not in codec_names():
                     raise SerializationError(
@@ -219,6 +243,8 @@ def _encode(obj: Any, active: set[int]) -> Any:
                         f"dict keys must be str, got {_describe(k)} ({k!r})"
                     )
                 out[k] = _encode(v, active)
+            if envelope:
+                _check_envelope(out)
             return out
         finally:
             active.discard(oid)
@@ -257,11 +283,27 @@ def _encode(obj: Any, active: set[int]) -> Any:
     return envelope
 
 
+def _check_envelope(envelope: dict) -> None:
+    """Refuse a passed-through codec envelope unless it decodes and its decoded value
+    re-encodes to the identical canonical envelope (so the log never holds an envelope
+    that consumers cannot decode, and equal values have one encoding)."""
+    name = envelope[CODEC_KEY]
+    try:
+        value = decode(envelope)
+    except SerializationError as exc:
+        raise SerializationError(f"invalid {name!r} codec envelope: {exc}") from exc
+    again = to_canonical(value)
+    if dumps_tree(again) != dumps_tree(envelope):
+        raise SerializationError(
+            f"{name!r} codec envelope is not the canonical encoding of the value it decodes to"
+        )
+
+
 def validate_tree(tree: Any) -> None:
     """Check that ``tree`` is plain canonical JSON (no codec lookup), or raise.
 
-    Accepted: exact ``None``/``bool``/``int``/finite ``float``/``str``, ``list`` and
-    ``dict`` with ``str`` keys, recursively.  Tuples are *not* accepted here (a tree is
+    Accepted: exact ``None``/``bool``/``int`` (at most :data:`MAX_INT_DIGITS` digits)/
+    finite ``float``/``str``, ``list`` and ``dict`` with ``str`` keys, recursively.  Tuples are *not* accepted here (a tree is
     what :func:`to_canonical` or a JSON parser produces).  Codec envelopes are ordinary
     dicts at this layer.  Raises :class:`SerializationError`.
     """
@@ -273,6 +315,8 @@ def _validate(cur: Any, active: set[int]) -> None:
     if cur is None or t in _SCALAR_TYPES:
         if t is float and not math.isfinite(cur):
             raise SerializationError(f"non-finite float {cur!r} in tree")
+        if t is int:
+            _check_int(cur)
         return
     if t is dict or t is list:
         oid = id(cur)
@@ -297,11 +341,18 @@ def _validate(cur: Any, active: set[int]) -> None:
 
 
 def dumps_tree(tree: Any) -> str:
-    """Return the canonical JSON text of a plain-JSON ``tree`` (validated first)."""
+    """Return the canonical JSON text of a plain-JSON ``tree`` (validated first).
+
+    Raises :class:`SerializationError` for a non-canonical tree, including the case of a
+    process that lowered ``sys.int_max_str_digits`` below :data:`MAX_INT_DIGITS`.
+    """
     validate_tree(tree)
-    return json.dumps(
-        tree, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=True
-    )
+    try:
+        return json.dumps(
+            tree, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=True
+        )
+    except ValueError as exc:  # e.g. an int beyond this process's int_max_str_digits
+        raise SerializationError(f"cannot dump tree as canonical JSON: {exc}") from exc
 
 
 def tree_sha256(tree: Any) -> str:
@@ -413,9 +464,12 @@ def _bytes_decode(fields: dict) -> bytes:
     if not isinstance(data, str):
         raise SerializationError("bytes envelope needs a str 'b64' field")
     try:
-        return base64.b64decode(data.encode("ascii"), validate=True)
+        raw = base64.b64decode(data.encode("ascii"), validate=True)
     except (binascii.Error, UnicodeEncodeError) as exc:
         raise SerializationError(f"invalid base64 in bytes envelope: {exc}") from exc
+    if base64.b64encode(raw).decode("ascii") != data:  # e.g. non-zero padding bits
+        raise SerializationError("bytes envelope base64 is not canonical")
+    return raw
 
 
 def _fraction_encode(value: Fraction) -> dict:

@@ -189,7 +189,9 @@ def test_allow_failed_inputs_receives_failure_records_with_reasons():
     assert seen["a.g0"]["reason"] == "timed_out" and seen["a.g0"]["error_type"] == "TerminalError"
     assert seen["b.g0"]["reason"] == "timed_out" and seen["b.g0"]["error_type"] == "TimeoutError"
     assert seen["c.g0"]["reason"] == "failed" and seen["c.g0"]["state"] == "failed"
-    assert seen["e.g1"]["state"] == "blocked" and seen["e.g1"]["reason"] == "blocked"
+    # a blocked input reports its root cause (c failed with reason "failed"), state "blocked"
+    assert seen["e.g1"]["state"] == "blocked" and seen["e.g1"]["reason"] == "failed"
+    assert "root cause c.g0" in seen["e.g1"]["detail"] and seen["e.g1"]["error_type"] == "TerminalError"
     assert seen["d.g0"] == {"v": 1}
     assert all(is_failed_input(seen[k]) for k in ("a.g0", "b.g0", "c.g0", "e.g1"))
     assert seen["completed"] == ["d.g0"] and seen["failed"] == ["a.g0", "b.g0", "c.g0", "e.g1"]

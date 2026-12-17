@@ -36,7 +36,10 @@ Fail-closed readiness (J3)
   ``allow_failed_inputs=True`` instead becomes ready once every input is settled and
   receives a failed-input record (:func:`~jepadag.activities.failed_input_record`) for each
   unsettled input -- the hook a phi uses to apply a validity filter over contributors that
-  failed, timed out, or were removed.
+  failed, timed out, or were removed.  A blocked input's record has state ``"blocked"``
+  and the *root cause's* reason (the failed or removed node found by following first
+  culprits upstream, e.g. ``"removed"`` or ``"timed_out"``), so a per-lineage verifier
+  between a removed proposer and the phi does not mask why the lineage is missing.
 """
 
 from __future__ import annotations
@@ -293,9 +296,12 @@ class NodeRecord:
     (``"executed"``, ``"pinned_replay"``, ``"pinned_copy"``, ``"replaced"``,
     ``"counterfactual"``, ``"runner"``); ``source_origin`` is, for a pinned copy, the origin
     of the settlement it copies (followed through chains of counterfactuals);
-    ``attempts`` counts ``NODE_STARTED`` events (executor invocations); ``seed`` is the run
-    seed the last attempt's :meth:`~jepadag.activities.Context.rng` streams were keyed by;
-    ``cost`` is the billed cost (fresh activities only).
+    ``attempts`` counts ``NODE_STARTED`` events (executor invocations); ``last_attempt``
+    is the attempt number the last invocation was shown as ``ctx.attempt`` (for a settled
+    node: the attempt it settled on; a counterfactual's pinned replay shows the source's
+    settled attempt, so it can exceed ``attempts``); ``seed`` is the run seed the last
+    attempt's :meth:`~jepadag.activities.Context.rng` streams were keyed by; ``cost`` is
+    the billed cost (fresh activities only).
     """
 
     id: str
@@ -314,6 +320,7 @@ class NodeRecord:
     added: list[str] = field(default_factory=list)
     added_specs: list[dict] = field(default_factory=list)
     attempts: int = 0
+    last_attempt: int | None = None
     pinned_executions: int = 0
     failures: int = 0
     fresh_calls: int = 0
@@ -558,6 +565,8 @@ class Graph:
         self._open.discard(rec.id)
         self._touch(rec.id, deep=False)
         rec.attempts += 1
+        attempt = e.payload.get("attempt")
+        rec.last_attempt = attempt if type(attempt) is int and attempt >= 1 else None
         rec.seed = e.payload.get("seed")
         if e.payload.get("origin") == "pinned_replay":
             rec.pinned_executions += 1
@@ -881,12 +890,33 @@ class Graph:
         if r.state == NodeState.REMOVED:
             return failed_input_record(inp, "removed", "removed", "removed by counterfactual")
         if inp in self._blocked_now():
-            culprits = [
-                i for i in r.inputs
-                if self.nodes[i].state in NodeState.SETTLED_FAILURES or i in self._blocked_now()
-            ]
-            return failed_input_record(inp, "blocked", "blocked", f"blocked by {culprits}")
+            culprits = self._culprits(inp)
+            chain = [inp]
+            cur = culprits[0]
+            while True:  # follow first culprits down to a failed/removed root (generations fall)
+                chain.append(cur)
+                if self.nodes[cur].state in NodeState.SETTLED_FAILURES:
+                    break
+                cur = self._culprits(cur)[0]
+            root = self.nodes[cur]
+            err = root.error or {}
+            default = "removed" if root.state == NodeState.REMOVED else "failed"
+            reason = str(err.get("reason") or default)
+            detail = (
+                f"blocked by {culprits}; root cause {root.id} {root.state} ({reason}) "
+                f"via {' <- '.join(chain)}"
+            )
+            return failed_input_record(inp, "blocked", reason, detail, err.get("type"))
         raise GraphError(f"input {inp} is not settled")
+
+    def _culprits(self, node_id: str) -> list[str]:
+        """The inputs of a blocked node that failed, were removed or are blocked (declared
+        order; never empty for a blocked node)."""
+        blocked = self._blocked_now()
+        return [
+            i for i in self.nodes[node_id].inputs
+            if self.nodes[i].state in NodeState.SETTLED_FAILURES or i in blocked
+        ]
 
     def inputs_of(
         self,

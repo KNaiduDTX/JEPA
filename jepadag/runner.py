@@ -41,7 +41,14 @@ Counterfactuals (:meth:`Runner.counterfactual`)
     logged settlement without calling the executor (``pinned_mode="copy"``).  Settlements
     that no registered executor produced (failures, replaced outputs, nodes run by a
     replacement executor, earlier copies) are always copied.  A replayed node sees the seed
-    it originally ran with, so its :meth:`~jepadag.activities.Context.rng` streams match;
+    it originally ran with and the attempt number it settled on (``ctx.attempt``; a node
+    that succeeded on a retry replays its successful attempt), so its
+    :meth:`~jepadag.activities.Context.rng` streams and attempt-keyed requests match;
+  * with ``reuse_unchanged=True``, also reproduces from its pins (in the same way) every
+    descendant -- not an intervention target -- whose creation record and inputs come out
+    byte-identical to the source run's; only descendants that actually see a changed
+    input re-execute fresh (:func:`jepadag.variance.node_flip_rate` uses this to localize
+    variance to the resampled node);
   * checks every non-descendant's creation record (key, kind, generation, inputs, params,
     creator) against the source, and at the end that every node outside the cone exists
     with the identical state and byte-identical output; then closes with the same strict
@@ -60,7 +67,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence, Union
 
 from ._version import LOG_FORMAT, __version__
 from .activities import FAILED_INPUT_KEY, ActivityStore, Context, UnpinnedActivityError
-from .canonical import as_tree, canonical_loads, decode, dumps_tree, to_canonical, tree_sha256
+from .canonical import CODEC_KEY, as_tree, canonical_loads, decode, dumps_tree, to_canonical, tree_sha256
 from .graph import (
     Graph,
     GraphError,
@@ -126,8 +133,9 @@ class ReplayMismatch(RunnerError):
 
 
 class CounterfactualViolation(RunnerError):
-    """A node outside the counterfactual cone did not reproduce its source settlement
-    exactly (hidden state, unpinned activity, changed fingerprint, or changed wiring)."""
+    """A node reproduced from its pins (outside the counterfactual cone, or a reused
+    unchanged descendant) did not reproduce its source settlement exactly (hidden state,
+    unpinned activity, changed fingerprint, or changed wiring)."""
 
 
 Executor = Callable[[Context], Union[dict, "ExecutionResult"]]
@@ -233,11 +241,15 @@ class ReplayReport:
 class RunResult:
     """Result of :meth:`Runner.run` / :meth:`Runner.counterfactual`.
 
-    ``graph`` is the graph re-folded from the log; ``outputs`` maps completed node ids to
-    their canonical output trees; ``digest`` is the run's chain digest; ``calls`` are the
-    log-derived :class:`CallCounts`; ``status`` is ``"completed"`` (every node completed)
-    or ``"partial"``; ``replay`` is the strict verification report.  Counterfactual results
-    also carry ``source_run_id`` and the source-graph ``cone``.
+    ``graph`` is the graph re-folded from the log when strict replay verification passed;
+    when it failed (only possible with ``strict_replay=False``) it is the runner's *live*
+    graph -- what the executors actually produced -- never the unverified re-fold, and
+    ``replay.ok`` is False.  ``outputs`` maps completed node ids of ``graph`` to their
+    canonical output trees; ``digest`` is the run's chain digest; ``calls`` are the
+    :class:`CallCounts` of ``graph``; ``status`` is ``"completed"`` (every node completed)
+    or ``"partial"``; ``replay`` is the verification report.  Counterfactual results also
+    carry ``source_run_id``, the source-graph ``cone`` and ``reused`` (the cone nodes
+    reproduced from their pins under ``reuse_unchanged``).
     """
 
     run_id: str
@@ -250,6 +262,7 @@ class RunResult:
     replay: ReplayReport
     source_run_id: str | None = None
     cone: frozenset[str] = field(default_factory=frozenset)
+    reused: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def terminal_output(self) -> dict | None:
@@ -381,17 +394,32 @@ def verify_run(log: EventLog, run_id: str, *, strict: bool = False) -> ReplayRep
     return report
 
 
-def load_run(log: EventLog, run_id: str, *, verify: bool = True) -> Graph:
+def load_run(
+    log: EventLog,
+    run_id: str,
+    *,
+    verify: bool = True,
+    expected_digest: str | None = None,
+    require_closed: bool = True,
+) -> Graph:
     """Return the graph of a stored run by pure folding (zero executor calls).
 
-    With ``verify`` the hash chain is checked first (:class:`~jepadag.log.ChainError`).
-    Raises ``KeyError`` for an unknown run.
+    With ``verify`` the hash chain is checked first and, unless ``require_closed`` is
+    False, the run must end with its closing event (``RUN_COMPLETED`` or
+    ``RUN_ABORTED``), so a run whose tail was deleted is refused; ``expected_digest``
+    (checked whenever given) pins the exact final hash.  Failures raise
+    :class:`~jepadag.log.ChainError`.  Raises ``KeyError`` for an unknown run.
     """
     events = log.read(run_id)
     if not events:
         raise KeyError(f"unknown run {run_id!r}")
-    if verify:
-        verify_events(events, run_id)
+    if verify or expected_digest is not None:
+        verify_events(events, run_id, expected_digest=expected_digest)
+    if verify and require_closed and events[-1].type not in (EventType.RUN_COMPLETED, EventType.RUN_ABORTED):
+        raise ChainError(
+            f"run {run_id!r} has no closing RUN_COMPLETED/RUN_ABORTED event (truncated tail, "
+            "or still running); pass require_closed=False to fold an open run"
+        )
     return Graph.replay(events)
 
 
@@ -409,6 +437,7 @@ class _CounterfactualPlan:
     cone: frozenset[str]
     pinned_mode: str
     source_replaced_executors: frozenset[str]
+    reuse_unchanged: bool = False
 
     def replayable(self, nid: str) -> bool:
         """True iff the source settled ``nid`` by running its *registered* executor, so the
@@ -553,6 +582,7 @@ class Runner:
         run_id: str | None = None,
         run_seed: Any = None,
         pinned_mode: str = "replay",
+        reuse_unchanged: bool = False,
     ) -> RunResult:
         """Re-run ``source_run_id`` under an intervention, re-executing only the cone.
 
@@ -567,6 +597,11 @@ class Runner:
         nodes always replay under the source seed).  ``pinned_mode`` is ``"replay"`` (re-run
         non-descendants against sealed pins and assert byte-identical outputs) or
         ``"copy"`` (copy their settlement; their executors are never called).
+        ``reuse_unchanged`` additionally reproduces, in the same ``pinned_mode``, every cone
+        node that is not an intervention target, was settled by its registered executor in
+        the source, and is created with byte-identical creation record and inputs; such a
+        node keeps its source seed and pins (logged as ``ACTIVITY_PINNED``) and is listed in
+        :attr:`RunResult.reused`.
 
         Raises ``ValueError`` (unknown/overlapping targets, unknown or unfinished source),
         :class:`~jepadag.log.ChainError` (tampered source), :class:`ReplayMismatch`
@@ -575,6 +610,8 @@ class Runner:
         """
         if pinned_mode not in ("replay", "copy"):
             raise ValueError("pinned_mode must be 'replay' or 'copy'")
+        if type(reuse_unchanged) is not bool:
+            raise TypeError("reuse_unchanged must be a bool")
         events = self.log.read(source_run_id)
         if not events:
             raise ValueError(f"unknown source run {source_run_id!r}")
@@ -636,6 +673,7 @@ class Runner:
             cone=cone,
             pinned_mode=pinned_mode,
             source_replaced_executors=frozenset(source_cf.get("replace_executors", {})),
+            reuse_unchanged=reuse_unchanged,
         )
         for nid, rec in source.nodes.items():
             if nid in cone:
@@ -667,6 +705,7 @@ class Runner:
             "resample": order(resample_ids),
             "inherited": {"remove": order(inherited_remove), "replace_outputs": order(inherited_replace)},
             "pinned_mode": pinned_mode,
+            "reuse_unchanged": reuse_unchanged,
             "affected": order(affected),
             "cone": order(cone),
         }
@@ -759,6 +798,10 @@ class Runner:
             )
         if type(output) is not dict:
             raise OutputContractError(f"output must be a dict, got {type(output).__name__}")
+        if CODEC_KEY in output:
+            raise OutputContractError(
+                f"output must be a plain object, not a codec envelope ({CODEC_KEY!r} at top level)"
+            )
         if FAILED_INPUT_KEY in output:
             raise OutputContractError(f"output may not contain the reserved key {FAILED_INPUT_KEY!r}")
         tree = to_canonical(output)
@@ -795,8 +838,15 @@ class Runner:
         report, graph = self._verify_session(s)
         if not report.ok and self.strict_replay:
             raise ReplayMismatch(report)
-        result_graph = graph if graph is not None else s.graph
+        # Only a verified re-fold is the result; otherwise report what was really produced.
+        result_graph = graph if graph is not None and report.ok else s.graph
         plan = s.plan
+        reused: frozenset[str] = frozenset()
+        if plan is not None:
+            reused = frozenset(
+                n for n in plan.cone
+                if n in result_graph.nodes and result_graph.nodes[n].origin in ("pinned_replay", "pinned_copy")
+            )
         return RunResult(
             run_id=s.run_id,
             graph=result_graph,
@@ -808,6 +858,7 @@ class Runner:
             replay=report,
             source_run_id=None if plan is None else plan.source_run_id,
             cone=frozenset() if plan is None else plan.cone,
+            reused=reused,
         )
 
     def _abort(self, s: _Session, exc: BaseException) -> None:
@@ -870,6 +921,9 @@ class Runner:
         if plan is not None and nid not in s.fresh:
             self._dispatch_pinned(s, nid)
             return
+        if plan is not None and plan.reuse_unchanged and self._unchanged(s, nid):
+            self._dispatch_pinned(s, nid)
+            return
         if plan is not None and nid in plan.replace_executors:
             executor = plan.replace_executors[nid]
         else:
@@ -903,9 +957,11 @@ class Runner:
         origin: str,
         store: ActivityStore,
         run_seed: Any,
+        attempt: int | None = None,
     ) -> None:
         rec = s.graph.nodes[nid]
-        attempt = rec.attempts + 1
+        if attempt is None:
+            attempt = rec.attempts + 1
         s.emit(EventType.NODE_STARTED, nid, {"attempt": attempt, "origin": origin, "seed": run_seed})
         ctx: Context | None = None
         error: Exception | None = None
@@ -974,20 +1030,40 @@ class Runner:
     def _check_pinned_replay(
         self, s: _Session, nid: str, error: Exception | None, output: dict | None, added: list
     ) -> None:
-        src = s.plan.source.nodes[nid]  # type: ignore[union-attr]
+        plan = s.plan
+        assert plan is not None
+        src = plan.source.nodes[nid]
+        what = "reused unchanged descendant" if nid in plan.cone else "non-descendant"
         if isinstance(error, UnpinnedActivityError):
-            self._violation(s, nid, f"non-descendant {nid}: {error}", error)
+            self._violation(s, nid, f"{what} {nid}: {error}", error)
         if error is not None:
             self._violation(
-                s, nid, f"non-descendant {nid} raised {type(error).__name__} under its pins: {error}", error
+                s, nid, f"{what} {nid} raised {type(error).__name__} under its pins: {error}", error
             )
         if dumps_tree(output) != dumps_tree(src.output):
             self._violation(
-                s, nid, f"non-descendant {nid} produced an output that is not byte-identical to the "
+                s, nid, f"{what} {nid} produced an output that is not byte-identical to the "
                 "source run (hidden state outside ctx.record / ctx.rng?)"
             )
         if dumps_tree(added) != dumps_tree(src.added_specs):
-            self._violation(s, nid, f"non-descendant {nid} added different nodes than in the source run")
+            self._violation(s, nid, f"{what} {nid} added different nodes than in the source run")
+
+    def _unchanged(self, s: _Session, nid: str) -> bool:
+        """True iff cone node ``nid`` may be reproduced from its pins under
+        ``reuse_unchanged``: it is not an intervention target, its source settlement came
+        from its registered executor, and its creation record and inputs (canonical trees,
+        failed-input records included) are byte-identical to the source run's."""
+        plan = s.plan
+        assert plan is not None
+        if nid in plan.affected or nid not in plan.source.nodes or not plan.replayable(nid):
+            return False
+        src = plan.source.nodes[nid]
+        rec = s.graph.nodes[nid]
+        if dumps_tree(rec.creation_tree()) != dumps_tree(src.creation_tree()):
+            return False
+        live = s.graph.inputs_of(nid, decoded=False)
+        before = plan.source.inputs_of(nid, decoded=False)
+        return dumps_tree(live) == dumps_tree(before)
 
     def _dispatch_pinned(self, s: _Session, nid: str) -> None:
         plan = s.plan
@@ -1013,8 +1089,12 @@ class Runner:
             if plan.pinned_mode == "replay" and plan.replayable(nid):
                 store = ActivityStore(s.graph.activities.get(nid, {}).values(), sealed=True)
                 seed = src.seed if src.seed is not None else plan.source_seed
+                # Show the executor the attempt the source settled on, so a node that
+                # succeeded on a retry (e.g. ctx.attempt in its request) replays that attempt.
+                settled = src.last_attempt if src.last_attempt is not None else max(src.attempts, 1)
                 self._run_executor(
-                    s, nid, self.registry[src.kind], origin="pinned_replay", store=store, run_seed=seed
+                    s, nid, self.registry[src.kind], origin="pinned_replay", store=store,
+                    run_seed=seed, attempt=settled,
                 )
                 return
             s.emit(

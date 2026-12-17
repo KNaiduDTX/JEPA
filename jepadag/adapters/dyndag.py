@@ -555,7 +555,8 @@ class DyndagAudit:
         )
         text.append(
             f"dilutions {s['dilutions']}: tie_break {s['tie_break']}, strict_plurality "
-            f"{s['strict_plurality']}, normalization_artifact {s['normalization_artifact']}; "
+            f"{s['strict_plurality']}, normalization_artifact {s['normalization_artifact']}, "
+            f"policy_override {s['policy_override']}; "
             f"none {s['none']}; tie_share {'n/a' if tie_share is None else tie_share}; "
             f"expected rescued under relabel {s['expected_rescued_under_relabel']}"
         )

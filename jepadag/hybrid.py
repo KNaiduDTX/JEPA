@@ -16,9 +16,11 @@ descendant of every proposal and counterfactuals re-execute all of them.
 The phi node (J7 then J6)
   :class:`PhiExecutor` first applies an explicit, logged :class:`ValidityFilter` to its
   inputs: a contributor is valid iff it completed (no failed-input record: not failed,
-  timed out, removed or blocked), its output is canonical (J1), its required fields are
-  present and not ``None``, its finite fields are finite numbers, and it is not flagged
-  as timed out.  Excluded ids and their reasons go into the phi's output, so attribution
+  timed out, removed or blocked -- a blocked input carries its root cause's reason, e.g.
+  ``"removed"`` or ``"timed_out"``), its output is canonical (J1), its required fields
+  (always including the selector's answer key) are present and not ``None``, its finite
+  fields are finite numbers, and it is not flagged as timed out (by default the
+  ``"timed_out": True`` flag :class:`ProposerExecutor` passes through).  Excluded ids and their reasons go into the phi's output, so attribution
   can report ``n_valid`` / ``n_excluded`` (the selection effect).  A quorum ``min_valid``
   (default 1, may be < K) is enforced fail-closed.  Then the selector (J6) chooses among
   the valid candidates.  The phi output records the selector descriptor (name, canonical
@@ -143,8 +145,9 @@ class ValidityReport:
     ``inputs`` -- the input ids seen, in declared order; ``valid`` -- the valid ids in
     natural order (the candidate order of every selector); ``excluded`` -- ``{id: reason}``
     in declared order.  Reasons are the failed-input reason for unsettled inputs
-    (``"failed"``, ``"timed_out"``, ``"removed"``, ``"blocked"`` or an executor's
-    :class:`~jepadag.runner.TerminalError` reason code) or one of ``"timed_out"``,
+    (``"failed"``, ``"timed_out"``, ``"removed"`` or an executor's
+    :class:`~jepadag.runner.TerminalError` reason code; for a blocked input, the reason of
+    the failed or removed node that blocked it) or one of ``"timed_out"``,
     ``"not_an_object"``, ``"not_canonical"``, ``"missing:<field>"``,
     ``"non_numeric:<field>"``, ``"non_finite:<field>"``.
     """
@@ -193,6 +196,9 @@ class ValidityFilter:
     An unsettled input (a failed-input record: failed, timed out, removed by a
     counterfactual, or blocked) is always excluded with its recorded reason.  The filter
     is pure data: :meth:`to_dict` / :meth:`from_dict` round-trip it through the log.
+    :class:`PhiExecutor` extends every filter it applies with the selector's answer key
+    (:meth:`requiring`) and, when no filter is given, uses
+    ``ValidityFilter(required_fields=(key,), timeout_field="timed_out")``.
     """
 
     required_fields: tuple[str, ...] = ()
@@ -244,6 +250,14 @@ class ValidityFilter:
                 excluded[cid] = reason
         return ValidityReport(tuple(inputs), tuple(sorted(valid, key=natural_key)), excluded)
 
+    def requiring(self, *fields: str) -> "ValidityFilter":
+        """Return this filter with ``fields`` prepended to ``required_fields`` (those not
+        already required; order otherwise kept).  Returns ``self`` when nothing is added."""
+        extra = tuple(f for f in dict.fromkeys(_field_tuple(fields, "fields")) if f not in self.required_fields)
+        if not extra:
+            return self
+        return ValidityFilter(extra + self.required_fields, self.finite_fields, self.timeout_field)
+
     def to_dict(self) -> dict:
         """Canonical descriptor (logged in phi params and output)."""
         return {
@@ -294,6 +308,11 @@ class PhiExecutor:
                               "n_valid", "n_excluded"}}}
 
     Contract:
+      * The validity filter applied (and logged) is ``validity`` extended to require the
+        selector's answer key (a contributor without an answer is excluded as
+        ``"missing:<key>"``, never failing the whole merge); with ``validity=None`` it is
+        ``ValidityFilter(required_fields=(key,), timeout_field="timed_out")``, which also
+        excludes the ``{"timed_out": True}`` outputs :class:`ProposerExecutor` accepts.
       * Candidates are the valid inputs in natural id order; the selector's declared
         tie-break decides ties.
       * Fewer than ``min_valid`` (>= 1) valid contributors, a selector error
@@ -313,9 +332,10 @@ class PhiExecutor:
         if not isinstance(selector, Selector):
             raise TypeError(f"selector must be a Selector, got {type(selector).__name__}")
         if validity is None:
-            validity = ValidityFilter()
+            validity = ValidityFilter(required_fields=(selector.key,), timeout_field="timed_out")
         if not isinstance(validity, ValidityFilter):
             raise TypeError("validity must be a ValidityFilter")
+        validity = validity.requiring(selector.key)
         if type(min_valid) is not int or min_valid < 1:
             raise ValueError("min_valid must be an int >= 1")
         if selector.key in PHI_RESERVED_KEYS:
@@ -411,9 +431,11 @@ class ProposerExecutor:
     content-addressed activity of kind ``activity_kind`` with ``fingerprint`` and
     ``cost`` (billed only when fresh).  ``propose_fn`` sees exactly the request, so a replay
     or counterfactual pin is always valid.  If it returns a mapping, that mapping is the
-    output and must contain ``answer_field`` (else :class:`~jepadag.runner.TerminalError`
-    with reason ``"malformed_proposal"``); otherwise the output is
-    ``{answer_field: answer}``.  When the node's params carry ``"anchor": True`` the output
+    output and must contain ``answer_field`` or be flagged ``"timed_out": True`` (else
+    :class:`~jepadag.runner.TerminalError` with reason ``"malformed_proposal"``); a
+    timed-out output is excluded at the phi by the default filter (reason
+    ``"timed_out"``) or, under a filter without ``timeout_field``, as
+    ``"missing:<answer_field>"``.  Otherwise the output is ``{answer_field: answer}``.  When the node's params carry ``"anchor": True`` the output
     is flagged ``"anchor": True`` (read by anchored selectors).
     """
 

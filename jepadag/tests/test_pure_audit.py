@@ -203,7 +203,7 @@ def test_audit_runs_summary_counts():
     summary = audit_runs(runs, judge_equiv=numeric_judge)
     assert summary["runs"] == 6 and summary["dilutions"] == 4
     assert {k: summary[k] for k in DILUTION_KINDS} == {
-        "none": 2, "strict_plurality": 1, "tie_break": 2, "normalization_artifact": 1}
+        "none": 2, "strict_plurality": 1, "tie_break": 2, "normalization_artifact": 1, "policy_override": 0}
     assert summary["tie_share"] == F(1, 2)
     assert summary["expected_rescued_under_relabel"] == F(5, 6)
     assert summary["gold_present"] == 5 and summary["merge_correct"] == 1

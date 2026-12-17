@@ -158,7 +158,9 @@ def test_other_policies_and_skip_reasons(tmp_path):
     assert rows["run-cwv"].policy == "confidence_weighted_vote" and rows["run-cwv"].consistent
     assert rows["run-cwv"].recomputed_selected_from == "solver_2.g2" and not rows["run-cwv"].dilution.merge_correct
     assert rows["run-greedy"].consistent and rows["run-greedy"].dilution.merged_answer == "5"
-    assert rows["run-greedy"].dilution.kind == "strict_plurality"  # vote pattern of the diluted run
+    # gold 13 had 2 votes vs 1 for the kept anchor 5: the policy, not the votes, decided
+    greedy = rows["run-greedy"].dilution
+    assert greedy.kind == "policy_override" and (greedy.gold_count, greedy.max_wrong_count) == (2, 1)
     assert rows["run-scored"].consistent and rows["run-scored"].dilution.merge_correct
     assert rows["run-single"].status == "skipped" and rows["run-single"].reason == "no_completed_phi"
     assert rows["run-nogold"].reason == "no_gold"

@@ -10,9 +10,14 @@ The log is the single source of truth: every state change of a run is an
   "prev_hash"}))`` (see :func:`compute_event_hash`);
 * the run *digest* is the last event's hash (``GENESIS_HASH`` for an empty run).
 
-Any edit, deletion, insertion or reordering of a stored event breaks the chain and is
-reported by :meth:`EventLog.verify_chain` / :func:`verify_events` as :class:`ChainError`
-(DYNDAG events are not chained, so tampering there is undetectable).
+Any edit, insertion, reordering, or deletion of a stored event that is followed by
+other events breaks the chain and is reported by :meth:`EventLog.verify_chain` /
+:func:`verify_events` as :class:`ChainError` (DYNDAG events are not chained, so tampering
+there is undetectable).  Deleting events from the *tail* leaves a valid shorter chain; it
+is detected only against a known digest (``expected_digest=``) or, for runs written by
+:class:`jepadag.runner.Runner`, by the missing closing event (``RUN_COMPLETED`` /
+``RUN_ABORTED``), which :func:`jepadag.runner.load_run` and
+:func:`jepadag.runner.verify_run` require.
 
 Payloads are canonical JSON trees (:mod:`jepadag.canonical`).  Logs store the canonical
 text and parse it afresh on every :meth:`EventLog.read`, so mutating a returned event's
@@ -128,13 +133,17 @@ def compute_event_hash(
     )
 
 
-def verify_events(events: Sequence[Event], run_id: str | None = None) -> str:
+def verify_events(
+    events: Sequence[Event], run_id: str | None = None, *, expected_digest: str | None = None
+) -> str:
     """Verify one run's chain and return its digest, or raise :class:`ChainError`.
 
     Checks, for event ``i``: ``seq == i``; a single ``run_id`` (equal to ``run_id`` when
     given); ``prev_hash`` equals the previous hash (``GENESIS_HASH`` for ``i == 0``); and the
-    stored ``hash`` equals :func:`compute_event_hash` of the event's content.  Returns the
-    last hash (``GENESIS_HASH`` for an empty sequence).
+    stored ``hash`` equals :func:`compute_event_hash` of the event's content.  With
+    ``expected_digest`` the final hash must also equal it, which additionally detects
+    deletion (or appending) of events at the tail.  Returns the last hash
+    (``GENESIS_HASH`` for an empty sequence).
     """
     prev = GENESIS_HASH
     expected_run = run_id
@@ -156,6 +165,11 @@ def verify_events(events: Sequence[Event], run_id: str | None = None) -> str:
         if recomputed != e.hash:
             raise ChainError(f"event {i} ({e.type} {e.node_id}): hash mismatch (content altered)")
         prev = e.hash
+    if expected_digest is not None and prev != expected_digest:
+        raise ChainError(
+            f"run digest {prev[:16]}... != expected {str(expected_digest)[:16]}... "
+            f"({len(events)} events: truncated, extended or replaced)"
+        )
     return prev
 
 
@@ -202,9 +216,12 @@ class EventLog(ABC):
         """Return True iff at least one event exists for ``run_id``."""
         return run_id in self.runs()
 
-    def verify_chain(self, run_id: str) -> str:
-        """Verify ``run_id``'s chain; return its digest or raise :class:`ChainError`."""
-        return verify_events(self.read(run_id), run_id)
+    def verify_chain(self, run_id: str, *, expected_digest: str | None = None) -> str:
+        """Verify ``run_id``'s chain; return its digest or raise :class:`ChainError`.
+
+        Tail truncation is detected only with ``expected_digest`` (see
+        :func:`verify_events`)."""
+        return verify_events(self.read(run_id), run_id, expected_digest=expected_digest)
 
 
 class MemoryLog(EventLog):

@@ -58,7 +58,8 @@ def test_fingerprint_with_torch():
     assert fp["torch"]["version"] == torch.__version__
     assert isinstance(fp["torch"]["deterministic_algorithms"], bool)
     assert "sdpa_math" in fp["torch"] and "num_threads" in fp["torch"]
-    assert "torch" in fingerprint()  # torch is imported now, so it is included by default
+    # opt-in only: torch being imported now must not change the default fingerprint
+    assert "torch" not in fingerprint() and fingerprint() == fingerprint(include_torch=False)
     canonical_bytes(fp)
 
 

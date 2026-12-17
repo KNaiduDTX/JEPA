@@ -14,7 +14,10 @@ Contents
   payloads and subnormals included).  Device, ``requires_grad`` and strides are not part
   of the value.
 * :func:`checkpoint_fingerprint` -- sha256 over every ``state_dict`` entry in sorted key
-  order (key, dtype, shape and little-endian bytes).
+  order (key, dtype, shape and little-endian bytes); :func:`model_config_digest` -- sha256
+  over the module tree's classes, scalar configuration attributes (``intent_mode``,
+  ``predict_residual``, attention ``heads``, dropout ``p``, ...) and model source code,
+  which weights alone do not determine.
 * **Direct imagination.**  :func:`legacy_direct_plan` reproduces ``JEPA.get_action``
   bit for bit; :func:`aligned_direct_plan` makes the same actor calls but imagines latents
   with training's pairing.  Both return ``(plan, per-env diagnostics)`` and never mutate
@@ -23,7 +26,11 @@ Contents
   candidate per call by default (batch-invariance safe) or batched on request.
 * :class:`IntactProposerExecutor`, :class:`IntactVerifierExecutor` -- jepadag executors
   whose model calls are content-addressed activities (``ctx.record``) fingerprinted with
-  the checkpoint sha, so a pinned counterfactual refuses to reuse them under other weights.
+  the checkpoint sha *and* the model-configuration digest, so a pinned counterfactual
+  refuses to reuse them under other weights or another configuration of the same
+  weights.  Deterministic contract violations (missing observation keys, batch or frame
+  mismatches, a model not in eval mode) fail the node with a never-retried
+  :class:`~jepadag.runner.TerminalError` before any model call.
 * :class:`GuardedSelect` -- Guarded A's merge rule as a phi selector:
   ``EnergyAnchored(margin=0)`` over a recorded pool.
 * :func:`tiny_intact`, :func:`tiny_info` -- a CPU test model built from the *real*
@@ -63,6 +70,7 @@ import binascii
 import contextlib
 import hashlib
 import importlib
+import inspect
 import math
 import sys
 from dataclasses import dataclass
@@ -87,6 +95,7 @@ __all__ = [
     "register_tensor_codec",
     "intact_modules",
     "checkpoint_fingerprint",
+    "model_config_digest",
     "context_pairing",
     "legacy_direct_plan",
     "aligned_direct_plan",
@@ -174,6 +183,8 @@ def _plain_cpu(tensor: Any) -> Any:
     """Detached, CPU, strided, contiguous, conjugation/negation resolved copy-or-view."""
     if getattr(tensor, "is_quantized", False):
         raise SerializationError("quantized tensors are not supported by the tensor codec")
+    if getattr(tensor, "is_nested", False):
+        raise SerializationError("nested tensors are not supported by the tensor codec")
     torch = _torch()
     if tensor.layout != torch.strided:
         raise SerializationError(f"tensor layout {tensor.layout} is not supported (strided only)")
@@ -194,10 +205,18 @@ def tensor_bytes(tensor: Any) -> bytes:
 
     The value is detached and moved to CPU first; strides and device do not affect the
     result.  Raises :class:`~jepadag.canonical.SerializationError` for quantized, sparse,
-    meta or unsupported-dtype tensors.
+    nested, meta or unsupported-dtype tensors, and for any tensor torch cannot flatten to
+    plain bytes (a torch ``RuntimeError`` is never let through).
     """
     torch = _torch()
     _dtype_name(tensor.dtype)
+    try:
+        return _tensor_bytes(torch, tensor)
+    except RuntimeError as exc:
+        raise SerializationError(f"tensor cannot be serialized by the {TENSOR_CODEC} codec: {exc}") from exc
+
+
+def _tensor_bytes(torch: ModuleType, tensor: Any) -> bytes:
     flat = _plain_cpu(tensor).reshape(-1)
     itemsize = flat.element_size()
     if flat.numel() == 0:
@@ -212,20 +231,29 @@ def tensor_bytes(tensor: Any) -> bytes:
 
 
 def encode_tensor(tensor: Any) -> dict:
-    """Codec ``encode``: ``{"dtype": name, "shape": [ints], "data": base64(LE bytes)}``."""
+    """Codec ``encode``: ``{"dtype": name, "shape": [ints], "data": base64(LE bytes)}``.
+
+    Raises :class:`~jepadag.canonical.SerializationError` for any tensor
+    :func:`tensor_bytes` refuses (checked before anything else is read from it)."""
+    data = tensor_bytes(tensor)
+    try:
+        shape = [int(n) for n in tensor.shape]
+    except RuntimeError as exc:
+        raise SerializationError(f"tensor shape is not serializable: {exc}") from exc
     return {
         "dtype": _dtype_name(tensor.dtype),
-        "shape": [int(n) for n in tensor.shape],
-        "data": base64.b64encode(tensor_bytes(tensor)).decode("ascii"),
+        "shape": shape,
+        "data": base64.b64encode(data).decode("ascii"),
     }
 
 
 def decode_tensor(fields: Mapping[str, Any]) -> Any:
     """Codec ``decode``: rebuild the exact tensor (fresh, contiguous, on CPU).
 
-    Validates the dtype name, the shape (non-negative ints), the base64 text, the byte
-    length (``numel * itemsize``) and, for ``bool``, that every byte is 0 or 1.  Raises
-    :class:`~jepadag.canonical.SerializationError` on any violation.
+    Validates the dtype name, the shape (non-negative ints), the base64 text (which must be
+    the canonical encoding of its bytes: no non-zero padding bits, so decoding is
+    injective), the byte length (``numel * itemsize``) and, for ``bool``, that every byte
+    is 0 or 1.  Raises :class:`~jepadag.canonical.SerializationError` on any violation.
     """
     torch = _torch()
     if set(fields) != {"dtype", "shape", "data"}:
@@ -241,6 +269,8 @@ def decode_tensor(fields: Mapping[str, Any]) -> Any:
         raw = base64.b64decode(data.encode("ascii"), validate=True)
     except (binascii.Error, UnicodeEncodeError) as exc:
         raise SerializationError(f"invalid base64 in {TENSOR_CODEC} envelope: {exc}") from exc
+    if base64.b64encode(raw).decode("ascii") != data:
+        raise SerializationError(f"{TENSOR_CODEC} data is not canonical base64 (non-zero padding bits?)")
     numel = math.prod(shape)
     itemsize = torch.empty((), dtype=dtype).element_size()
     if len(raw) != numel * itemsize:
@@ -331,6 +361,123 @@ def checkpoint_fingerprint(model: Any) -> str:
         digest.update(canonical_bytes(header))
         digest.update(data)
     return digest.hexdigest()
+
+
+_CONFIG_FORMAT = "jepadag.intact.model_config/1"
+_SOURCE_DIGESTS: dict[str, str | None] = {}
+
+
+def _config_value(value: Any) -> Any:
+    """A canonical rendering of a configuration attribute, or ``_SKIP``."""
+    if value is None or type(value) in (bool, int, str):
+        return value
+    if type(value) is float:
+        return value if math.isfinite(value) else repr(value)
+    if type(value) in (tuple, list):
+        items = [_config_value(v) for v in value]
+        return _SKIP if any(v is _SKIP for v in items) else items
+    if inspect.isfunction(value) or inspect.isbuiltin(value):
+        return f"function:{getattr(value, '__module__', None)}.{getattr(value, '__qualname__', repr(value))}"
+    torch = sys.modules.get("torch")
+    if torch is not None and isinstance(value, (torch.dtype, torch.device)):
+        return str(value)
+    return _SKIP
+
+
+_SKIP = object()
+
+
+def _source_digest(module_name: str) -> str | None:
+    """sha256 of a Python module's source text (cached; ``None`` if unavailable)."""
+    if module_name not in _SOURCE_DIGESTS:
+        digest: str | None = None
+        module = sys.modules.get(module_name)
+        if module is not None:
+            try:
+                digest = hashlib.sha256(inspect.getsource(module).encode("utf-8")).hexdigest()
+            except (OSError, TypeError):
+                digest = None
+        _SOURCE_DIGESTS[module_name] = digest
+    return _SOURCE_DIGESTS[module_name]
+
+
+def model_config_digest(model: Any) -> str:
+    """Return the hex sha256 of everything about ``model``'s computation that its
+    ``state_dict`` does not determine.
+
+    Hashed, after a format tag, as canonical JSON: for every entry of
+    ``model.named_modules()`` (in order) its path, its class (``module.qualname``) and its
+    public scalar attributes from ``vars(module)`` -- ``None``/bool/int/str/float, lists
+    and tuples of those, plain functions (by qualified name), torch dtypes and devices --
+    which captures ``JEPA.intent_mode``, ``JEPA.predict_residual``, ``Attention.heads``,
+    ``Dropout.p``, ``LayerNorm.eps``, activation choices and train/eval flags; plus, for
+    every class not defined by torch itself, the sha256 of its defining module's source
+    (``None`` when unavailable), so a code change is a configuration change.  Tensors,
+    sub-modules and other objects (e.g. ``last_direct_diagnostics``) are not part of it.
+    Equal configurations give equal digests across rebuilds and processes.
+    """
+    entries = []
+    sources: dict[str, str | None] = {}
+    for path, sub in model.named_modules():
+        cls = type(sub)
+        attrs = {}
+        for name, value in sorted(vars(sub).items()):
+            if name.startswith("_"):
+                continue
+            rendered = _config_value(value)
+            if rendered is not _SKIP:
+                attrs[name] = rendered
+        entries.append([path, f"{cls.__module__}.{cls.__qualname__}", attrs])
+        root = cls.__module__.split(".", 1)[0]
+        if root != "torch" and cls.__module__ not in sources:
+            sources[cls.__module__] = _source_digest(cls.__module__)
+    digest = hashlib.sha256(_CONFIG_FORMAT.encode("ascii"))
+    digest.update(canonical_bytes({"modules": entries, "sources": sources}))
+    return digest.hexdigest()
+
+
+def _check_eval(model: Any, node_id: str) -> None:
+    """Refuse (terminally) a model with any sub-module in training mode."""
+    if any(getattr(m, "training", False) for m in model.modules()):
+        raise TerminalError(
+            f"node {node_id}: the model (or one of its sub-modules) is in training mode; "
+            "dropout/BatchNorm make calls stochastic and mutate state",
+            reason="model_not_eval",
+        )
+
+
+def _check_observation(info: Mapping[str, Any], node_id: str, *, require: Sequence[str],
+                       single_env: bool) -> int:
+    """Validate an observation dict before any model call; return its batch size.
+
+    ``require`` lists keys that must be present; ``pixels`` must be ``[B,T,...]``,
+    ``goal`` ``[B,...]`` and ``action`` (if present) ``[B,A]`` or ``[B,T_h,A]`` with the same
+    ``B``; with ``single_env`` also ``B == 1`` and ``T == 1`` (the verifier's contract).
+    Violations raise ``TerminalError(reason="bad_inputs")`` -- they are deterministic, so
+    retrying cannot help.
+    """
+    def bad(message: str) -> TerminalError:
+        return TerminalError(f"node {node_id}: {message}", reason="bad_inputs")
+
+    missing = [key for key in require if key not in info]
+    if missing:
+        raise bad(f"observation lacks {missing}")
+    pixels = info["pixels"]
+    if pixels.ndim < 2:
+        raise bad(f"pixels must be [B,T,...], got shape {list(pixels.shape)}")
+    batch = int(pixels.size(0))
+    goal = info.get("goal")
+    if goal is not None and (goal.ndim < 1 or int(goal.size(0)) != batch):
+        raise bad(f"goal batch {list(goal.shape)[:1]} != pixels batch {batch}")
+    action = info.get("action")
+    if action is not None and (action.ndim not in (2, 3) or int(action.size(0)) != batch):
+        raise bad(f"action history must be [B,A] or [B,T_h,A] with B={batch}, got {list(action.shape)}")
+    if single_env:
+        if batch != 1:
+            raise bad(f"the verifier scores one environment; observation batch is {batch}")
+        if int(pixels.size(1)) != 1:
+            raise bad(f"the verifier needs one observed frame (T == 1), got T={int(pixels.size(1))}")
+    return batch
 
 
 # =========================================================================== pairing tables
@@ -623,8 +770,12 @@ def aligned_direct_plan(
     action planned at step k-1 afterwards); only the predictor context differs: each
     latent is paired with the action taken from it, as in training and ``JEPA.rollout``.
     With one observed frame, ``diagnostics.terminal_sq_error`` equals
-    ``model.get_cost(info, plan)`` (same arithmetic), and for ``horizon == 1`` the plan
-    equals the legacy plan.  See :func:`direct_plan` for the full contract.
+    ``model.get_cost(info, plan)`` -- with ``prefix_actions``, ``model.get_cost(info,
+    cat(prefix_actions, plan))`` -- up to float32 rounding (the same arithmetic).  Without
+    ``prefix_actions``, for ``horizon == 1`` the plan equals the legacy plan bitwise; with
+    a prefix it does not in general, because the legacy imagination of the prefix is
+    itself mis-paired (one observed frame and one prefix action agree up to rounding;
+    longer prefixes or more frames differ).  See :func:`direct_plan` for the full contract.
     """
     return direct_plan(model, info, horizon, pairing="aligned", prefix_actions=prefix_actions)
 
@@ -764,14 +915,17 @@ def intact_fingerprint(model: Any, info: Mapping[str, Any], *, sdpa_backend: str
                        **extra: Any) -> dict:
     """Return the J8 fingerprint of an INTACT model call: :func:`jepadag.determinism.
     fingerprint` with torch details plus ``checkpoint`` (:func:`checkpoint_fingerprint`),
-    ``device``, ``param_dtype``, ``sdpa_backend``, ``batch_shape`` (pixels shape) and any
-    ``extra`` items.  Part of every activity key the executors record."""
+    ``model_config`` (:func:`model_config_digest`), ``device``, ``param_dtype``,
+    ``sdpa_backend``, ``batch_shape`` (pixels shape) and any ``extra`` items.  Part of every
+    activity key the executors record, so a pin answers only the same weights *and* the
+    same configuration and code."""
     torch = _torch()
     parameter = next(model.parameters())
     pixels = info.get("pixels")
     return fingerprint(
         include_torch=True,
         checkpoint=checkpoint_fingerprint(model),
+        model_config=model_config_digest(model),
         device=str(parameter.device),
         param_dtype=str(parameter.dtype),
         sdpa_backend=sdpa_backend,
@@ -821,16 +975,23 @@ class IntactProposerExecutor:
     optional params ``horizon``, ``pairing``, ``anchor`` (bool), ``noise_std`` (>= 0) and
     ``noise_material``.  The plan is computed inside ``ctx.record("intact.direct_plan",
     request, fn, fingerprint=..., cost=cost)`` where the request holds the observation
-    tensors, horizon, pairing and noise seed, and the fingerprint holds the checkpoint sha
-    and numerical environment -- so replays are free and a pin never answers a different
-    model.  With ``noise_std > 0`` Gaussian noise from a generator seeded by
+    tensors, horizon, pairing and noise seed, and the fingerprint holds the checkpoint
+    sha, the model-configuration digest and the numerical environment -- so replays are
+    free and a pin never answers different weights, configuration or code.  Before any
+    model call the observation must hold ``pixels`` ``[B,T,...]``, ``goal`` and ``action``
+    with one batch size and every sub-module must be in eval mode; otherwise the node fails
+    with a never-retried ``TerminalError`` (``"bad_inputs"`` / ``"model_not_eval"``).  An
+    INTACT ``ValueError``/``KeyError``/``IndexError`` inside the plan computation (a
+    deterministic contract violation) is likewise terminal (``"bad_inputs"``).  With
+    ``noise_std > 0`` Gaussian noise from a generator seeded by
     ``ctx.rng(("plan_noise", noise_material))`` is added (deterministic per node; used to
     build candidate pools).
 
     Output: ``plan`` (tensor), ``plan_sha256``, ``final_answer`` (= ``plan_sha256``),
     ``anchor``, ``pairing``, ``horizon``, ``checkpoint``, ``diagnostics``; plus ``info``
     when ``echo_info`` (so per-lineage verifiers can read the observation from their input).
-    ``model_calls`` counts actual model invocations (misses), for audits.
+    ``model_calls`` counts actual model invocations (misses that passed validation), for
+    audits.
     """
 
     ACTIVITY_KIND = "intact.direct_plan"
@@ -865,6 +1026,8 @@ class IntactProposerExecutor:
     def __call__(self, ctx: Context) -> dict:
         """Execute one proposer node (see the class docstring for the contract)."""
         info = _info_from(ctx, self.info_param, self.default_info)
+        _check_eval(self.model, ctx.node_id)
+        _check_observation(info, ctx.node_id, require=("pixels", "goal", "action"), single_env=False)
         try:
             horizon = _positive_int(ctx.params.get("horizon", self.horizon), "horizon")
         except ValueError as exc:
@@ -898,7 +1061,12 @@ class IntactProposerExecutor:
             self.model_calls += 1
             torch = _torch()
             with sdpa_context(self.sdpa_backend):
-                plan, diagnostics = direct_plan(self.model, info, horizon, pairing=pairing)
+                try:
+                    plan, diagnostics = direct_plan(self.model, info, horizon, pairing=pairing)
+                except (ValueError, KeyError, IndexError) as exc:
+                    raise TerminalError(
+                        f"node {ctx.node_id}: Direct plan rejected its inputs: {exc}", reason="bad_inputs"
+                    ) from exc
             plan = plan.detach().to("cpu")
             if noise is not None:
                 generator = torch.Generator().manual_seed(noise["seed"])
@@ -941,12 +1109,17 @@ class IntactVerifierExecutor:
     ``ctx.record("intact.energy", request, fn, fingerprint=..., cost=cost)`` with
     :func:`per_env_energy` (batch 1 unless ``batched``), request = observation + plan, and
     the checkpoint sha in the fingerprint.  A non-finite energy fails the node with
-    ``TerminalError(reason="non_finite_energy")`` (fail-closed; never retried).
+    ``TerminalError(reason="non_finite_energy")`` (fail-closed; never retried).  Before any
+    model call the observation must hold ``pixels`` ``[1,1,...]`` (one environment, one
+    observed frame: ``get_cost``'s contract for a Direct plan) and ``goal`` ``[1,...]``,
+    and every sub-module must be in eval mode; violations fail the node with a
+    never-retried ``TerminalError`` (``"bad_inputs"`` / ``"model_not_eval"``), as does an
+    INTACT ``ValueError``/``KeyError``/``IndexError`` while scoring.
 
     Output: ``energy`` (float, the exact float32 value), ``plan``, ``plan_sha256``,
     ``final_answer`` (= ``plan_sha256``), ``anchor`` (copied from the proposer or params),
     ``proposer`` (input node id or ``None``), ``checkpoint``.  ``model_calls`` counts actual
-    ``get_cost`` invocations (misses).
+    ``get_cost`` invocations (misses that passed validation).
     """
 
     ACTIVITY_KIND = "intact.energy"
@@ -999,6 +1172,8 @@ class IntactVerifierExecutor:
         if not is_tensor(plan) or plan.ndim != 3 or plan.size(0) != 1:
             raise TerminalError(f"node {ctx.node_id}: plan must be a [1,H,A] tensor", reason="bad_plan")
         info = _info_from(ctx, self.info_param, self.default_info)
+        _check_eval(self.model, ctx.node_id)
+        _check_observation(info, ctx.node_id, require=("pixels", "goal"), single_env=True)
         anchor = ctx.params.get("anchor", source.get("anchor", False) if source else False)
         if type(anchor) is not bool:
             raise TerminalError("anchor flag must be a bool", reason="bad_params")
@@ -1012,6 +1187,10 @@ class IntactVerifierExecutor:
                     energy = per_env_energy(self.model, info, plan, batched=self.batched)
                 except FloatingPointError as exc:
                     raise TerminalError(str(exc), reason="non_finite_energy") from exc
+                except (ValueError, KeyError, IndexError) as exc:
+                    raise TerminalError(
+                        f"node {ctx.node_id}: get_cost rejected its inputs: {exc}", reason="bad_inputs"
+                    ) from exc
             return {"energy": float(energy.reshape(()).item())}
 
         result = ctx.record(self.ACTIVITY_KIND, request, compute, fingerprint=fp, cost=self.cost)

@@ -16,8 +16,11 @@
   with no shared state (Guarded A's persistent generator couples every solve to every
   earlier one; keyed streams cannot).
 
-Standard library only.  Torch information is included in a fingerprint only when torch
-is already imported (or explicitly requested); it is never imported implicitly.
+Standard library only.  Torch information is included in a fingerprint only when
+explicitly requested (``include_torch=True``), so a fingerprint -- and every content
+address built from it -- depends only on its arguments and the interpreter, never on
+whether some unrelated code happened to import torch first.  Torch is never imported
+implicitly.
 """
 
 from __future__ import annotations
@@ -84,22 +87,24 @@ def _torch_info(torch: Any) -> dict:
     }
 
 
-def fingerprint(*, include_torch: bool | None = None, **extra: Any) -> dict:
+def fingerprint(*, include_torch: bool = False, **extra: Any) -> dict:
     """Return a canonical, JSON-safe description of the numerical environment.
 
     Always present: ``python``, ``implementation``, ``platform``, ``machine``,
     ``byteorder``, ``float_repr_style``, ``float_mant_dig``, ``jepadag``.  Torch details
     (version, CUDA, deterministic-algorithm and cuDNN flags, thread count, default dtype,
-    SDPA backend switches) are added under ``"torch"`` when ``include_torch`` is True (import
-    attempted; ``None`` recorded if torch is absent) or when it is ``None`` and torch is
-    already in ``sys.modules``.  Keyword ``extra`` items (checkpoint sha, device, batch
-    shape, seed, ...) are merged in after canonical validation; they override built-in
-    keys of the same name.  The result is deterministic within a process and contains no
-    host names, paths or timestamps.
+    SDPA backend switches) are added under ``"torch"`` only when ``include_torch`` is True
+    (import attempted; ``None`` recorded if torch is absent); the default ``False`` never
+    looks at torch, so the result does not depend on import order.  Keyword ``extra``
+    items (checkpoint sha, device, batch shape, seed, ...) are merged in after canonical
+    validation; they override built-in keys of the same name.  The result is
+    deterministic within a process and contains no host names, paths or timestamps.
 
     Raises :class:`jepadag.canonical.SerializationError` if an ``extra`` value is not
-    canonical.
+    canonical and ``TypeError`` if ``include_torch`` is not a bool.
     """
+    if type(include_torch) is not bool:
+        raise TypeError("include_torch must be a bool")
     info: dict[str, Any] = {
         "python": platform.python_version(),
         "implementation": platform.python_implementation(),
@@ -110,15 +115,14 @@ def fingerprint(*, include_torch: bool | None = None, **extra: Any) -> dict:
         "float_mant_dig": sys.float_info.mant_dig,
         "jepadag": __version__,
     }
-    torch_mod = sys.modules.get("torch")
-    if include_torch is True and torch_mod is None:
-        try:
-            import torch as torch_mod  # type: ignore[no-redef]
-        except ImportError:
-            torch_mod = None
+    if include_torch:
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is None:
+            try:
+                import torch as torch_mod  # type: ignore[no-redef]
+            except ImportError:
+                torch_mod = None
         info["torch"] = None if torch_mod is None else _torch_info(torch_mod)
-    elif include_torch is True or (include_torch is None and torch_mod is not None):
-        info["torch"] = _torch_info(torch_mod)
     for key, value in extra.items():
         info[key] = to_canonical(value)
     return to_canonical(info)

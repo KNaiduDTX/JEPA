@@ -72,8 +72,11 @@ def failed_input_record(
 
     Fields: ``FAILED_INPUT_KEY: True``, ``node_id``, ``state`` (``"failed"``,
     ``"removed"`` or ``"blocked"``), ``reason`` (a short code such as ``"failed"``,
-    ``"timed_out"``, ``"removed"``, ``"blocked"`` -- suitable for a validity filter),
-    ``detail`` (human-readable) and ``error_type`` (exception class name or ``None``).
+    ``"timed_out"``, ``"removed"`` or an executor's ``TerminalError`` reason -- suitable
+    for a validity filter), ``detail`` (human-readable) and ``error_type`` (exception
+    class name or ``None``).  For a *blocked* input the graph reports the root cause: the
+    reason and error type of the failed or removed node reached by following first
+    culprits upstream, with the full chain in ``detail``.
     """
     return {
         FAILED_INPUT_KEY: True,
@@ -361,7 +364,9 @@ class Context:
         other inputs appear (``"omit"`` or ``"sentinel"`` -- a failed-input record with
         reason ``"removed"``).  The activity store holds the node's logged activities and is
         ``sealed`` by default, so re-evaluation can replay but never call out.  ``run_seed``
-        defaults to the seed in the run's ``RUN_STARTED`` event.  Requires
+        defaults to the seed in the run's ``RUN_STARTED`` event; ``attempt`` defaults to the
+        attempt the node last ran as (its settled attempt, so executors that key requests by
+        ``ctx.attempt`` replay what they logged), or 1 if it never ran.  Requires
         ``graph.inputs_of`` (see :class:`jepadag.graph.Graph`).
         """
         rec = graph.nodes[node_id]
@@ -369,6 +374,9 @@ class Context:
         if seed is None and graph.run_info is not None:
             seed = graph.run_info.get("run_seed")
         store = ActivityStore(graph.activities.get(node_id, {}).values(), sealed=sealed)
+        if attempt is None:
+            last = getattr(rec, "last_attempt", None)
+            attempt = last if last is not None else rec.attempts + 1
         return cls(
             run_id=graph.run_id or "",
             node_id=node_id,
@@ -378,6 +386,6 @@ class Context:
             params=decode(rec.params),
             inputs=graph.inputs_of(node_id, include=include, excluded=excluded),
             run_seed=seed,
-            attempt=rec.attempts + 1 if attempt is None else attempt,
+            attempt=attempt,
             store=store,
         )
